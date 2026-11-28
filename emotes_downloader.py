@@ -39,7 +39,7 @@ except ImportError:  # pragma: no cover
     print("Pillow is missing. Install it with:  python -m pip install pillow")
     sys.exit(1)
 
-__version__ = "1.12.1"
+__version__ = "1.13.0"
 UA = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) emotes-downloader/{__version__}"
 GITHUB_REPO = "ISdook/emotes-downloader"
 PORTABLE_ASSET = "Emotes-Downloader-Portable.exe"
@@ -1281,6 +1281,224 @@ def update_log(msg):
     try:
         with open(data_dir() / "update.log", "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except Exception:
+        pass
+
+
+# --------------------------------------------------------------------------
+# Error log
+# --------------------------------------------------------------------------
+# Errors and crashes are written to <data_dir>/logs/errors.log, so they survive a restart and users can
+# send them. Each running app keeps an open session-<pid>.txt for faulthandler (hard crashes inside Tk,
+# Pillow or Windows never reach Python's own hooks). A clean exit deletes it; a non-empty one left behind
+# by a dead process is a crash, and so is crashed.flag (an unhandled Python error that ended the app).
+# Never write tokens here; scrub() also hides the Windows user name in paths.
+
+LOG_MAX = 1_000_000                    # errors.log rolls over to errors.old.log past ~1 MB
+_log_lock = threading.Lock()
+_session_file = None                   # kept open: faulthandler writes into it while the app runs
+ERRORS_THIS_RUN = []                   # short lines, for the Log button
+ERROR_LISTENERS = []                   # callables(line) told about each new error (the GUI)
+LAST_CRASH = []                        # what the last run left behind, shown once the app starts
+
+
+def logs_dir():
+    return data_dir() / "logs"
+
+
+def error_log_path():
+    return logs_dir() / "errors.log"
+
+
+def scrub(text):
+    """Hide personal bits before anything is logged or shared: the user's home folder and tokens."""
+    text = str(text)
+    homes = {str(Path.home()), os.environ.get("USERPROFILE") or ""}
+    for h in sorted((h for h in homes if len(h) > 3), key=len, reverse=True):
+        for v in {h, h.replace("\\", "/"), h.replace("\\", "\\\\")}:
+            text = re.sub(re.escape(v), "~", text, flags=re.I)
+    text = re.sub(r"(?i)(bearer\s+|token[\"']?\s*[:=]\s*[\"']?|authorization[\"']?\s*[:=]\s*[\"']?)[\w.\-~+/=]{8,}",
+                  r"\1[hidden]", text)
+    return text
+
+
+def system_info():
+    import platform
+    try:
+        kind = KIND_LABEL.get(install_kind(), "?")
+    except Exception:
+        kind = "?"
+    return (f"Emotes Downloader v{__version__} ({kind}) · {platform.system()} {platform.release()} "
+            f"{platform.version()} · Python {platform.python_version()}")
+
+
+def _roll(p):
+    try:
+        if p.exists() and p.stat().st_size > LOG_MAX:
+            os.replace(p, p.with_name("errors.old.log"))
+    except OSError:
+        pass
+
+
+def log_error(msg, exc=None, level="ERROR"):
+    """Append one entry to errors.log. exc: an exception, or (type, value, tb). Never raises."""
+    try:
+        import traceback
+        first, _, rest = (str(msg).strip() or "Error").partition("\n")
+        text = first + "".join("\n    " + ln for ln in rest.splitlines() if ln.strip())
+        if exc is not None:
+            parts = (traceback.format_exception(*exc) if isinstance(exc, tuple)
+                     else traceback.format_exception(type(exc), exc, exc.__traceback__))
+            tb = "".join(parts).rstrip()
+            if tb:
+                text += "\n" + "\n".join("    " + ln for ln in tb.splitlines())
+        text = scrub(text)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with _log_lock:
+            logs_dir().mkdir(parents=True, exist_ok=True)
+            p = error_log_path()
+            _roll(p)
+            with open(p, "a", encoding="utf-8", errors="replace") as f:
+                f.write(f"{stamp}  {level:<5}  v{__version__}  {text}\n")
+        if level in ("ERROR", "CRASH"):
+            line = f"{time.strftime('%H:%M:%S')}  {text.splitlines()[0]}"
+            ERRORS_THIS_RUN.append(line)
+            del ERRORS_THIS_RUN[:-200]
+            for fn in list(ERROR_LISTENERS):
+                try:
+                    fn(line)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def read_error_log(max_chars=60_000):
+    """The newest part of errors.log (old + current file), newest entries last."""
+    out = ""
+    for p in (logs_dir() / "errors.old.log", error_log_path()):
+        try:
+            out += p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
+    if len(out) > max_chars:
+        out = "…\n" + out[-max_chars:].split("\n", 1)[-1]
+    return out.strip()
+
+
+def clear_error_log():
+    with _log_lock:
+        for name in ("errors.log", "errors.old.log"):
+            try:
+                (logs_dir() / name).unlink()
+            except OSError:
+                pass
+    ERRORS_THIS_RUN.clear()
+
+
+def _check_last_sessions():
+    """Turn what earlier runs left behind into log entries. Returns the crash text to show, or None."""
+    d = logs_dir()
+    crash = None
+    flag = d / "crashed.flag"
+    if flag.exists():
+        try:
+            crash = flag.read_text(encoding="utf-8", errors="replace").strip() or "The app closed because of an error."
+        except OSError:
+            crash = "The app closed because of an error."
+        try:
+            flag.unlink()
+        except OSError:
+            pass
+    for f in d.glob("session-*.txt"):
+        try:
+            pid = int(f.stem.split("-", 1)[1])
+        except ValueError:
+            continue
+        if pid == os.getpid() or _pid_alive(pid):
+            continue                                   # another copy of the app is still running
+        try:
+            dump = f.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        try:
+            f.unlink()
+        except OSError:
+            continue
+        if dump:                                       # faulthandler wrote here, then the process died
+            log_error("The app closed suddenly (crash inside Windows or a library)\n" + dump, level="CRASH")
+            crash = crash or ("The app closed suddenly.\n\n" + scrub(dump)[:4000])
+        # an empty file: closed by Task Manager, a shutdown or power loss. Not worth a report.
+    return crash
+
+
+def install_error_hooks(check=True):
+    """Catch every kind of error and crash and write it to errors.log. Call once, early. Returns the
+    crash text from the last run (or None)."""
+    global _session_file
+    crash = None
+    try:
+        logs_dir().mkdir(parents=True, exist_ok=True)
+        if check:
+            crash = _check_last_sessions()
+    except Exception:
+        pass
+
+    old_hook = sys.excepthook
+
+    def on_crash(t, v, tb):
+        if issubclass(t, (KeyboardInterrupt, SystemExit)):
+            return old_hook(t, v, tb)
+        log_error("The app closed because of an error", (t, v, tb), level="CRASH")
+        try:
+            with open(logs_dir() / "crashed.flag", "w", encoding="utf-8") as f:
+                f.write(scrub(f"{t.__name__}: {v}"))
+        except Exception:
+            pass
+        try:
+            old_hook(t, v, tb)                         # windowed .exe: PyInstaller shows its own box
+        except Exception:
+            pass
+    sys.excepthook = on_crash
+
+    def on_thread_error(args):
+        if args.exc_type is SystemExit:
+            return
+        name = getattr(args.thread, "name", "?")
+        log_error(f"Error in a background task ({name})", (args.exc_type, args.exc_value, args.exc_traceback))
+    threading.excepthook = on_thread_error
+
+    try:
+        import faulthandler
+        _session_file = open(logs_dir() / f"session-{os.getpid()}.txt", "w", encoding="utf-8")
+        faulthandler.enable(file=_session_file, all_threads=True)
+    except Exception:
+        _session_file = None
+
+    import atexit
+    atexit.register(close_error_log)
+    return crash
+
+
+def close_error_log():
+    """Clean exit: drop this run's session file (keep anything faulthandler wrote in it)."""
+    global _session_file
+    f = _session_file
+    if f is None:
+        return
+    _session_file = None
+    try:
+        import faulthandler
+        faulthandler.disable()
+    except Exception:
+        pass
+    try:
+        f.close()
+        p = Path(f.name)
+        dump = p.read_text(encoding="utf-8", errors="replace").strip()
+        if dump:
+            log_error("Windows reported a problem inside a library (the app kept running)\n" + dump, level="WARN")
+        p.unlink()
     except Exception:
         pass
 
@@ -2539,7 +2757,11 @@ def run_gui(start_hidden=False):
             self.status.grid(row=0, column=1, sticky="ew")
             self.progress = ctk.CTkProgressBar(sb, width=140, height=6, corner_radius=3, mode="indeterminate",
                                                progress_color=C["accent"], fg_color=C["card_hi"])
-            self.button(sb, "Log", self.show_log, "flat", width=54, height=26, font=self.F(12)).grid(row=0, column=3)
+            self.log_btn = self.button(sb, "Log", self.show_log, "flat", width=54, height=26, font=self.F(12))
+            self.log_btn.grid(row=0, column=3)
+            ERROR_LISTENERS.append(lambda _line: self.ui(self._mark_log_btn))
+            if ERRORS_THIS_RUN:
+                self._mark_log_btn()
 
             # initial values
             inv_f = {v: k for k, v in FITS.items()}
@@ -2585,15 +2807,16 @@ def run_gui(start_hidden=False):
                 try:
                     fn()
                 except Exception as e:  # noqa
-                    import traceback
-                    self.log_lines.append("UI error: " + "".join(traceback.format_exception_only(type(e), e)).strip())
-                    traceback.print_exc()
+                    self.log_lines.append(time.strftime("%H:%M:%S  ") + f"UI error: {e!r}")
+                    log_error("Error in the window", e)
             self.root.after(40, self._poll)
 
         def ui(self, fn):
             self.q.put(fn)
 
-        def say(self, msg, kind="info"):
+        def say(self, msg, kind="info", log=True):
+            if kind == "err" and log:
+                log_error(msg)
             colors = {"info": "muted", "ok": "good", "err": "bad", "warn": "warn", "busy": "accent"}
             self.status.configure(text=msg, text_color=C["text"] if kind in ("ok", "err", "warn") else C["muted"])
             self.dot.configure(fg_color=C[colors.get(kind, "muted")])
@@ -2614,8 +2837,9 @@ def run_gui(start_hidden=False):
                     res = fn()
                 except Exception as e:  # noqa
                     msg = str(e) or e.__class__.__name__
+                    log_error(msg, e)
                     self.ui(self._unbusy)
-                    self.ui(lambda: self.say(msg, "err"))
+                    self.ui(lambda: self.say(msg, "err", log=False))
                     return
                 self.ui(self._unbusy)  # first, so `done` may start the next job
                 if done:
@@ -2896,7 +3120,8 @@ def run_gui(start_hidden=False):
                             self._remember_loaded(it)        # count it toward the 40, so it gets freed later
                         return
                     if err:
-                        self.say(f"Couldn't open {it['name']}: {err}", "err")
+                        log_error(f"Couldn't open {it['name']}", err)
+                        self.say(f"Couldn't open {it['name']}: {err}", "err", log=False)
                         return
                     self._remember_loaded(it)
                     self._show(it)
@@ -3084,6 +3309,7 @@ def run_gui(start_hidden=False):
                     return it, res
                 except Exception as e:  # noqa
                     self.log_lines.append(f"  FAILED  {it['name']}: {e}")
+                    log_error(f"Couldn't save {it['name']}", e)
                     return it, None
                 finally:
                     if not was_loaded and it is not self.current and len(targets) > 1:
@@ -3190,9 +3416,116 @@ def run_gui(start_hidden=False):
                             width=max(120, 8 * len(label) + 40)).pack(side="left", padx=(8, 0))
             return top
 
-        def show_log(self):
-            self.text_dialog("Log", "Activity log", "Everything that happened since the app started.",
-                             "\n".join(self.log_lines[-400:]) or "Nothing yet.", [("Close", "ghost", None)])
+        def _mark_log_btn(self):
+            n = len(ERRORS_THIS_RUN)
+            try:
+                if n:
+                    self.log_btn.configure(text=f"Log · {n} error{'s' if n > 1 else ''}", text_color=C["bad"],
+                                           width=110)
+                else:
+                    self.log_btn.configure(text="Log", text_color=C["muted"], width=54)
+            except Exception:
+                pass
+
+        def error_report(self):
+            """Everything a bug report needs, with the user name and tokens hidden."""
+            errs = read_error_log(12_000) or "No errors saved."
+            act = "\n".join(self.log_lines[-60:]) or "Nothing yet."
+            return scrub(f"{system_info()}\n\n== Errors ==\n{errs}\n\n== This session ==\n{act}\n")
+
+        def copy_text(self, text):
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(text)
+                self._last_clip = text                 # so the 7TV link watcher doesn't react to it
+                return True
+            except Exception:
+                return False
+
+        def report_problem(self):
+            ok = self.copy_text(self.error_report())
+            title = urllib.parse.quote(f"Problem in v{__version__}")
+            body = urllib.parse.quote("What were you doing when it happened?\n\n\n"
+                                      "Error report (press Ctrl+V here):\n```\n\n```\n")
+            __import__("webbrowser").open(f"https://github.com/{GITHUB_REPO}/issues/new?title={title}&body={body}")
+            if ok:
+                self.toast("Error report copied", "Paste it (Ctrl+V) into the GitHub page that just opened.", "info",
+                           ms=8000)
+
+        def show_log(self, view="This session"):
+            if getattr(self, "log_win", None) is not None and self.log_win.winfo_exists():
+                self.log_win.lift()
+                self.log_win._set_view(view)
+                return
+            top = self.dialog("Log", 720, 560)
+            self.log_win = top
+            top.resizable(True, True)
+            top.minsize(560, 400)
+            top.grid_rowconfigure(3, weight=1)
+            self.label(top, "Log", 18, bold=True, anchor="w").grid(row=0, column=0, sticky="ew", padx=24, pady=(22, 2))
+            sub = self.label(top, "", 12, "muted", anchor="w", wraplength=660, justify="left")
+            sub.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 10))
+            seg = self.segmented(top, ["This session", "Errors"], lambda v: show(v))
+            seg.grid(row=2, column=0, sticky="w", padx=24, pady=(0, 10))
+            box = ctk.CTkTextbox(top, corner_radius=12, border_width=1, border_color=C["border"],
+                                 fg_color=C["card"], text_color=C["text"], font=ctk.CTkFont(family=MONO, size=12),
+                                 wrap="none")
+            box.grid(row=3, column=0, sticky="nsew", padx=24)
+            cur = {"text": ""}
+
+            def show(v):
+                seg.set(v)
+                if v == "Errors":
+                    txt = read_error_log() or "No errors saved. 🎉"
+                    sub.configure(text="Errors and crashes are saved here, even after the app closes. "
+                                       "Having a problem? Press Report a problem and paste the report on GitHub.")
+                else:
+                    txt = "\n".join(self.log_lines[-400:]) or "Nothing yet."
+                    sub.configure(text="Everything that happened since the app started.")
+                cur["text"] = txt
+                box.configure(state="normal")
+                box.delete("1.0", "end")
+                box.insert("1.0", txt)
+                box.configure(state="disabled")
+                box.see("end")
+            top._set_view = show
+
+            row = ctk.CTkFrame(top, fg_color="transparent")
+            row.grid(row=4, column=0, sticky="ew", padx=24, pady=18)
+
+            def copy():
+                if self.copy_text(scrub(f"{system_info()}\n\n{cur['text']}")):
+                    self.say("Copied the log.", "ok")
+            self.button(row, "Copy", copy, "ghost", width=90).pack(side="left")
+            self.button(row, "Open folder", lambda: open_folder(logs_dir()), "ghost", width=120).pack(side="left", padx=(8, 0))
+            self.button(row, "Close", top.destroy, "ghost", width=90).pack(side="right")
+            self.button(row, "Report a problem", self.report_problem, "accent", width=160,
+                        image=self.ico("external", "#ffffff", 13), compound="left").pack(side="right", padx=(0, 8))
+            show("Errors" if view == "Errors" else "This session")
+            ERRORS_THIS_RUN.clear()                     # seen: the Log button goes back to normal
+            self._mark_log_btn()
+
+        def show_crash_notice(self, text):
+            top = self.dialog("Emotes Downloader", 600, 470)
+            top.grid_rowconfigure(2, weight=1)
+            self.label(top, "The app closed unexpectedly last time", 18, bold=True, anchor="w").grid(
+                row=0, column=0, sticky="ew", padx=24, pady=(22, 2))
+            self.label(top, "Sorry about that. The error was saved. Sending the report on GitHub helps fix it "
+                            "(your user name and Discord login are never in it).", 12, "muted", anchor="w",
+                       wraplength=550, justify="left").grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 12))
+            box = ctk.CTkTextbox(top, corner_radius=12, border_width=1, border_color=C["border"], fg_color=C["card"],
+                                 text_color=C["text"], font=ctk.CTkFont(family=MONO, size=12), wrap="word")
+            box.grid(row=2, column=0, sticky="nsew", padx=24)
+            box.insert("1.0", text)
+            box.configure(state="disabled")
+            row = ctk.CTkFrame(top, fg_color="transparent")
+            row.grid(row=3, column=0, sticky="e", padx=24, pady=18)
+            self.button(row, "Close", top.destroy, "ghost", width=90).pack(side="left")
+            self.button(row, "See the log", lambda: (top.destroy(), self.show_log("Errors")), "ghost",
+                        width=120).pack(side="left", padx=(8, 0))
+            self.button(row, "Report a problem", lambda: (top.destroy(), self.report_problem()), "accent", width=160,
+                        image=self.ico("external", "#ffffff", 13), compound="left").pack(side="left", padx=(8, 0))
+            return top
 
         def show_changelog(self, after=None):
             def job():
@@ -3367,6 +3700,18 @@ def run_gui(start_hidden=False):
                                             "ghost", width=100, height=32, image=self.ico("external", C["text"], 13), compound="left"))
                 line(g, "Settings file", str(CONFIG_PATH),
                      lambda gg: self.button(gg, "Show", lambda: open_folder(CONFIG_PATH.parent), "flat", width=80, height=32))
+
+                def errlog(gg):
+                    f = ctk.CTkFrame(gg, fg_color="transparent")
+                    self.button(f, "Show", lambda: self.show_log("Errors"), "flat", width=70, height=32).pack(side="left")
+
+                    def clr():
+                        clear_error_log()
+                        self._mark_log_btn()
+                        self.say("The error log is empty now.", "ok")
+                    self.button(f, "Clear", clr, "flat", width=70, height=32).pack(side="left", padx=(4, 0))
+                    return f
+                line(g, "Error log", "Errors and crashes are saved here so you can report them.", errlog)
 
                 def reset(gg):
                     def do():
@@ -4083,6 +4428,7 @@ def run_gui(start_hidden=False):
                         it["status"] = "error"
                         bad += 1
                         self.log_lines.append(f"  FAILED  {it['name']}: {e}")
+                        log_error(f"Couldn't convert {it['name']}", e)
                     cs, cur = self.conv_sel, self.conv_items     # read once: the list can change meanwhile
                     sel_ = cur[cs] if cs is not None and cs < len(cur) else None
                     if it is not sel_ and len(items) > 1:     # free memory: 1000s of files don't fit in RAM at once
@@ -4112,11 +4458,12 @@ def run_gui(start_hidden=False):
                     r_ = job()
                 except Exception as e:  # noqa
                     self.log_lines.append(f"  FAILED  converting stopped: {e}")
+                    log_error("Converting stopped", e)
 
                     def stopped(e=e):
                         self._conv_running = False
                         self._conv_refresh_list(keep_sel=True)    # puts the Convert button back
-                        self.say(f"Converting stopped: {e}. See Log.", "err")
+                        self.say(f"Converting stopped: {e}. See Log.", "err", log=False)
                     self.ui(stopped)
                     return
                 self.ui(lambda: done(r_))
@@ -4593,6 +4940,7 @@ def run_gui(start_hidden=False):
                     try:
                         dl.guard(gid)
                     except Exception as e:  # noqa
+                        log_error("Discord: not sent", e)
                         self.ui(lambda e=e: result_line(f"✗ Not sent: {e}", "err"))
                         return None
                     try:   # free slots right now, so emotes that can't fit are skipped without asking Discord
@@ -4670,6 +5018,7 @@ def run_gui(start_hidden=False):
                             if isinstance(err, DiscordError) and err.code == 30008 and free is not None:
                                 free[slot] = 0          # Discord says it's full: skip the rest of this type
                             ui_item(it, "err", str(err))
+                            log_error(f"Discord: couldn't add {label}", err)
                             self.ui(lambda label=label, err=err: result_line(f"✗ Failed {label} — {err}", "err"))
                     return good
 
@@ -4706,6 +5055,7 @@ def run_gui(start_hidden=False):
                     try:
                         good = job()
                     except Exception as e:  # noqa
+                        log_error("Discord: sending stopped", e)
                         self.ui(lambda e=e: result_line(f"✗ Something went wrong: {e}", "err"))
                         good = None
                     self.ui(lambda: finish(good))
@@ -4774,6 +5124,7 @@ def run_gui(start_hidden=False):
         def _dl_done(self, ref, res, err, cb):
             if err:
                 self.log_lines.append(f"  FAILED  {ref.name}: {err}")
+                log_error(f"Couldn't save {ref.name}", err if isinstance(err, BaseException) else None)
                 self.toast(f"Couldn't save {ref.name}", str(err), "err")
             else:
                 n = len(res["files"])
@@ -4887,6 +5238,7 @@ def run_gui(start_hidden=False):
                     ref = fetch_emote(val)
                     self.ui(lambda: self.enqueue_download(ref))
                 except Exception as e:  # noqa
+                    log_error("Couldn't look up the copied emote", e)
                     self.ui(lambda e=e: self.toast("Couldn't look it up", str(e), "err"))
             threading.Thread(target=go, daemon=True).start()
 
@@ -5618,6 +5970,7 @@ def run_gui(start_hidden=False):
             try:
                 self.root.destroy()
             finally:
+                close_error_log()
                 os._exit(0)
 
         # ================= updates =================
@@ -5625,6 +5978,9 @@ def run_gui(start_hidden=False):
             cleanup_after_update()
             for heading, text in STARTUP_NOTE:
                 self.text_dialog("Update", heading, "", text, [("OK", "accent", None)])
+            for text in LAST_CRASH[:1]:
+                self.root.after(900, lambda t=text: self.show_crash_notice(t))
+            LAST_CRASH.clear()
             last = self.cfg.get("last_version")
             if last and parse_version(last) < parse_version(__version__):
                 self.show_changelog(after=last)
@@ -5673,8 +6029,9 @@ def run_gui(start_hidden=False):
             self._flyout_refresh()
             if err:
                 self._set_update_btn("Check for updates")
+                log_error("Update check failed", err if isinstance(err, BaseException) else None, level="WARN")
                 if manual:
-                    self.say(f"Update check failed: {err}", "err")
+                    self.say(f"Update check failed: {err}", "err", log=False)
                 return
             if not info:
                 self._set_update_btn(" Up to date", "ok", "check")
@@ -5773,6 +6130,7 @@ def run_gui(start_hidden=False):
     except Exception:
         root = ctk.CTk()
         root._dnd = None
+    root.report_callback_exception = lambda t, v, tb: log_error("Error in the window", (t, v, tb))
     app = App(root)
     if start_hidden:
         root.withdraw()
@@ -5837,9 +6195,14 @@ def run_cli(argv):
 if __name__ == "__main__":
     if len(sys.argv) == 1 and portable_handoff():        # a leftover 'X.new.exe' was opened: it became X.exe
         os._exit(0)
+    _gui = len(sys.argv) == 1 or sys.argv[1] in (FINISH_ARG, "--tray")
+    _crash = install_error_hooks(check=_gui)              # the CLI leaves the crash notice for the app
+    if _crash:
+        LAST_CRASH.append(_crash)
     if len(sys.argv) > 3 and sys.argv[1] == FINISH_ARG:
         note = finish_portable_update(sys.argv[2], sys.argv[3])
         if note is None:
+            close_error_log()
             os._exit(0)
         STARTUP_NOTE.append(("Update almost done", note))
         run_gui()
@@ -5851,6 +6214,7 @@ if __name__ == "__main__":
             print(f"Updating to v{info['version']}...")
             apply_update(info)
             print("Done.")
+            close_error_log()
             os._exit(0)
     elif len(sys.argv) > 1 and sys.argv[1] == "--tray":
         run_gui(start_hidden=True)

@@ -175,7 +175,7 @@ Changes save instantly.
 | **Saving** | Save location · Piece size (128 / 96 / 64 px) · Also keep the original file |
 | **Discord** | Log in with Discord · Switch account · Log out · Invite the bot · Dashboard website · Open "Send to Discord" after saving |
 | **Updates** | Check for updates on start · Install updates automatically · Check now · What's new |
-| **About** | Version, GitHub link, settings file location, reset all settings |
+| **About** | Version, GitHub link, settings file location, error log (show / clear), reset all settings |
 
 ---
 
@@ -223,7 +223,9 @@ Your Discord login is stored encrypted on your PC (Windows DPAPI). Your other fi
 - **Send to Discord shows a red line:** the line says why. The usual reasons are no free slots, or that you or the bot are missing the **Manage Expressions** permission in that server.
 - **Discord login doesn't finish:** close other copies of the app (they use the same login port) and try again. Your browser must be able to open `http://127.0.0.1:53682`.
 - **Update now doesn't work:** the app shows a window with the reason, plus **Try again** and **Download it myself**. With the portable version, keep the app in a normal folder like Documents or Desktop (not Program Files). If a very old version can't update itself, download the latest version once from the [releases page](https://github.com/ISdook/emotes-downloader/releases/latest).
-- **Something went wrong:** click **Log** at the bottom right of the app to see what happened. You can also [open an issue](https://github.com/ISdook/emotes-downloader/issues).
+- **Something went wrong:** click **Log** at the bottom right of the app (it turns red after an error). The **Errors** view keeps errors and crashes even after the app closes. Press **Report a problem**: it copies an error report and opens a new [GitHub issue](https://github.com/ISdook/emotes-downloader/issues), where you paste it with Ctrl+V. The report never contains your Windows user name or your Discord login.
+- **The app closed by itself:** open it again. It shows what happened and lets you send the report.
+- **Where's the log file?** `%LOCALAPPDATA%\EmotesDownloader\logs\errors.log` (or Log → **Open folder**).
 
 ---
 

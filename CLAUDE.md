@@ -24,6 +24,7 @@ Everything is in one file, **`emotes_downloader.py`** (~5,700 lines). The sectio
 | `# Converter` | `convert_media`, ffmpeg download (`NeedFFmpeg`, `install_ffmpeg`), `collect_media` |
 | `# Discord` | DPAPI `protect`/`unprotect`, local login catcher `discord_wait_for_code`, `backend_request`, `PublicLink` |
 | `# Auto-updater` | `check_for_update`, `apply_update`, portable swap (`finish_portable_update`, `portable_handoff`, `cleanup_after_update`), changelog |
+| `# Error log` | `log_error`, `scrub`, `install_error_hooks` (sys/threading excepthook + faulthandler `session-<pid>.txt`), `close_error_log`, crash detection on next start |
 | `# Settings` | `DEFAULTS`, `load_config`/`save_config`, save-location presets |
 | `# Icons` | `draw_icon`: every icon is drawn with Pillow (no icon files) |
 | `# GUI` → `run_gui()` | `FastList` (canvas-based Files list), `SendList` (emotes in the Send to Discord panel) and `class App`. App sections are marked `# ================= name =================` |
@@ -103,6 +104,12 @@ Bot rules:
   - For Discord, use a small fake REST server and set `ed.DISCORD_API` to it.
 - Run `python3.12 -m pyflakes emotes_downloader.py` before committing (ignore the `_tkinter_finder` warning).
 - When a change affects layout, take a screenshot and look at it.
+
+## Error log
+
+- Errors go to `%LOCALAPPDATA%\EmotesDownloader\logs\errors.log` (rolls to `errors.old.log` past 1 MB). Call `log_error(msg, exc)` wherever an exception is caught and shown to the user; `say(msg, "err")` logs by itself (pass `log=False` if you already called `log_error` with the traceback).
+- `install_error_hooks()` runs first in `__main__`. Tk callback errors go through `root.report_callback_exception`. Always call `close_error_log()` before `os._exit()`, or the next start thinks the app crashed.
+- Everything logged or put in a report goes through `scrub()` (hides the home folder and tokens). Never log Discord tokens or session data.
 
 ## Writing style for anything users see
 
