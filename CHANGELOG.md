@@ -2,6 +2,15 @@
 
 Every release gets an entry here. The release build fails without one, and the text becomes the GitHub release notes and the app's "What's new" window.
 
+## v1.13.0 — 2026-11-28
+- **New error log.** Errors and crashes are now saved to a file, so they're still there after the app closes or crashes
+  - Open it with **Log** (bottom right) → **Errors**, or Settings → About → **Error log**
+  - When something goes wrong, the **Log** button turns red and shows how many errors there were
+- **Report a problem** button in the Log: it copies an error report and opens a new GitHub issue. Press Ctrl+V there to paste it
+  - The report never has your Windows user name or your Discord login in it
+- If the app closed unexpectedly last time, it tells you when you open it again, so you can send the report
+- **Copy** and **Open folder** buttons in the Log, and **Clear** in Settings → About
+
 ## v1.12.1 — 2026-11-28
 - Fixed: your settings (and your Discord login) could be lost if the app closed while saving them. They're now saved safely
 - Fixed: sending more than 200 emotes in an hour no longer gets stuck waiting for each one. The app stops and tells you when you can send again. Press **Send** then, and only the ones not added yet are sent
