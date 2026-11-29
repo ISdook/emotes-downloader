@@ -39,7 +39,7 @@ except ImportError:  # pragma: no cover
     print("Pillow is missing. Install it with:  python -m pip install pillow")
     sys.exit(1)
 
-__version__ = "1.13.0"
+__version__ = "1.14.0"
 UA = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) emotes-downloader/{__version__}"
 GITHUB_REPO = "ISdook/emotes-downloader"
 PORTABLE_ASSET = "Emotes-Downloader-Portable.exe"
@@ -784,6 +784,9 @@ def trim_frames(frames, max_ms):
 DISCORD_PORT = 53682            # the app catches the login on http://127.0.0.1:53682/callback
 PERM_MANAGE_EXPR = 1 << 30
 PERM_CREATE_EXPR = 1 << 43
+# Same as BOT_PERMS in backend/src/index.js: emojis & stickers, + View Audit Log, View Channel, Send Messages and
+# Embed Links for the dashboard's emote & sticker change log.
+PERM_BOT = PERM_MANAGE_EXPR | PERM_CREATE_EXPR | (1 << 7) | (1 << 10) | (1 << 11) | (1 << 14)
 class DiscordError(RuntimeError):
     def __init__(self, msg, status=0, code=0):
         super().__init__(msg)
@@ -1040,7 +1043,7 @@ class PublicLink:
         if guild_id and guild_id in self._invites:
             return self._invites[guild_id]
         q = {"client_id": PUBLIC_CLIENT_ID, "scope": "bot applications.commands",
-             "permissions": str(PERM_MANAGE_EXPR | PERM_CREATE_EXPR), "integration_type": "0"}
+             "permissions": str(PERM_BOT), "integration_type": "0"}
         if guild_id:
             q.update(guild_id=guild_id, disable_guild_select="true")
         return "https://discord.com/oauth2/authorize?" + urllib.parse.urlencode(q)
@@ -1503,6 +1506,26 @@ def close_error_log():
         pass
 
 
+def drain_session_dump():
+    """Called every few seconds while the app runs. On Windows faulthandler also writes down errors that Windows
+    handled, which the app survived. Those go to errors.log as a warning and the session file is emptied, so
+    only a dump written right before the app died is left. Before, such a leftover plus a later shutdown or
+    Task Manager kill showed a false "The app closed unexpectedly" message on the next start."""
+    f = _session_file
+    if f is None:
+        return
+    try:
+        if os.fstat(f.fileno()).st_size == 0:
+            return
+        dump = Path(f.name).read_text(encoding="utf-8", errors="replace").strip()
+        f.seek(0)                      # faulthandler writes straight to this file descriptor
+        f.truncate(0)
+        if dump:
+            log_error("Windows reported a problem inside a library (the app kept running)\n" + dump, level="WARN")
+    except Exception:
+        pass
+
+
 def short_path(p, n=42):
     """Keep a long path on one line: 'C:/Users/…/Emotes/Converted'."""
     p = str(p)
@@ -1752,7 +1775,7 @@ def apply_update(info, progress=None):
 
 DEFAULTS = dict(auto_grid=True, cols=2, rows=1, fit="auto", tile=128, keep_original=False,
                 check_updates=True, auto_install=True, close_to_tray=True, watch_clipboard=True,
-                save_preset="app", out_dir="", cfg_version=3)
+                save_preset="app", out_dir="", cfg_version=3, start_minimized=False)
 
 SAVE_PRESETS = {"app": "App folder", "downloads": "Downloads", "pictures": "Pictures",
                 "desktop": "Desktop", "custom": "Custom folder…"}
@@ -1783,11 +1806,46 @@ def default_out_dir():
     return str(preset_dir(cfg.get("save_preset", "app"), cfg.get("out_dir", "")))
 
 
+def _clean_config(cfg):
+    """Puts back a default for any value that has the wrong type or is out of range (a hand-edited or
+    damaged settings file). Before, one bad value (like "tile": null) crashed the Settings window."""
+    for k, v in DEFAULTS.items():
+        if isinstance(v, bool):
+            if not isinstance(cfg.get(k), bool):
+                cfg[k] = v
+        elif isinstance(v, int):
+            x = cfg.get(k)
+            if isinstance(x, bool) or not isinstance(x, (int, float)):
+                try:
+                    x = int(str(x).strip())
+                except (TypeError, ValueError):
+                    x = v
+            cfg[k] = int(x)
+        elif isinstance(v, str) and not isinstance(cfg.get(k), str):
+            cfg[k] = v
+    if cfg["tile"] not in (128, 96, 64):
+        cfg["tile"] = 128
+    cfg["cols"] = max(1, min(MAX_GRID, cfg["cols"]))
+    cfg["rows"] = max(1, min(MAX_GRID, cfg["rows"]))
+    if cfg["fit"] not in ("auto", "stretch", "contain", "cover"):
+        cfg["fit"] = "auto"
+    if cfg["save_preset"] not in SAVE_PRESETS:
+        cfg["save_preset"] = "app"
+    if cfg.get("target") not in (None, "emoji", "sticker"):
+        cfg["target"] = "emoji"
+    for k in ("discord_public",):
+        if k in cfg and not isinstance(cfg[k], dict):
+            cfg.pop(k)
+    return cfg
+
+
 def load_config():
     cfg = dict(DEFAULTS)
     try:
         saved = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except Exception:
+        saved = {}
+    if not isinstance(saved, dict):          # a damaged file (e.g. "null" or a list): start fresh
         saved = {}
     cfg.update(saved)
     if saved and "cfg_version" not in saved:  # settings file from v1.0/v1.1
@@ -1799,7 +1857,7 @@ def load_config():
         was_default = (not old) or Path(old).name == "7TV Emotes"
         cfg.update(save_preset="app" if was_default else "custom", out_dir="" if was_default else old,
                    cfg_version=3)
-    return cfg
+    return _clean_config(cfg)
 
 
 _CONFIG_LOCK = threading.Lock()
@@ -2013,6 +2071,89 @@ def run_gui(start_hidden=False):
             except Exception:
                 pass
         win.after(250, apply)  # after CustomTkinter sets its own icon
+
+    # CustomTkinter adds app-wide ("bind all") handlers and never removes them: every CTkScrollableFrame
+    # adds 5 (mouse wheel + Shift), and in CustomTkinter 6 every CTkToplevel adds a click handler. Each
+    # Settings / Send to Discord / Log window opened added more, so every click and scroll in the whole app
+    # ran a growing pile of handlers for windows that were long closed (which also kept their widgets in
+    # memory). scoped_global_binds() removes the handlers a window added when it's destroyed.
+    GLOBAL_SEQS = ("<MouseWheel>", "<Button-4>", "<Button-5>", "<Button-1>", "<KeyPress-Shift_L>",
+                   "<KeyPress-Shift_R>", "<KeyRelease-Shift_L>", "<KeyRelease-Shift_R>")
+
+    def global_binds(w):
+        out = {}
+        for s in GLOBAL_SEQS:
+            try:
+                out[s] = [ln for ln in (w.bind_all(s) or "").splitlines() if ln.strip()]
+            except Exception:
+                out[s] = []
+        return out
+
+    def scoped_global_binds(widget, before):
+        """Call with global_binds() taken just before `widget` was made."""
+        after = global_binds(widget)
+        added = {s: [ln for ln in after[s] if ln not in before.get(s, [])] for s in GLOBAL_SEQS}
+        if not any(added.values()):
+            return
+
+        def cleanup(e):
+            if e.widget is not widget:
+                return
+            for s, lines in added.items():
+                if not lines:
+                    continue
+                try:
+                    cur = [ln for ln in (widget.bind_all(s) or "").splitlines() if ln.strip()]
+                    widget.tk.call("bind", "all", s, "\n".join(ln for ln in cur if ln not in lines))
+                except Exception:
+                    pass
+                for ln in lines:
+                    m = re.search(r"\[(\S+) ", ln)
+                    if m:
+                        try:
+                            widget.tk.deletecommand(m.group(1))
+                        except Exception:
+                            pass
+        widget.bind("<Destroy>", cleanup, add="+")
+
+    def _scope_class(cls):
+        if getattr(cls, "_ed_scoped", False):
+            return
+        orig = cls.__init__
+
+        def init(self, *a, **k):
+            master = a[0] if a else k.get("master")
+            try:
+                before = global_binds(master) if master is not None else None
+            except Exception:
+                before = None
+            orig(self, *a, **k)
+            if before is not None:
+                try:
+                    scoped_global_binds(self, before)
+                except Exception:
+                    pass
+        cls.__init__ = init
+        cls._ed_scoped = True
+    for _cls in (ctk.CTkScrollableFrame, ctk.CTkToplevel):
+        _scope_class(_cls)
+
+    def clipboard_seq():
+        """Windows' clipboard change counter (cheap: doesn't open the clipboard). None elsewhere."""
+        if not sys.platform.startswith("win"):
+            return None
+        try:
+            import ctypes
+            return int(ctypes.windll.user32.GetClipboardSequenceNumber())
+        except Exception:
+            return None
+
+    def showing(w):
+        """True when widget w can actually be seen: its tab is open and the window isn't minimized or hidden."""
+        try:
+            return bool(w.winfo_viewable()) and w.winfo_toplevel().state() not in ("iconic", "withdrawn")
+        except Exception:
+            return False
 
     class FastList:
         """The Files list, drawn on one canvas: only the rows you can see are drawn, so 1000s of files stay
@@ -2464,6 +2605,7 @@ def run_gui(start_hidden=False):
             self.saved_count = 0
             self.toasts = []
             self.browse_win = None
+            self.settings_win = None
             from collections import OrderedDict
             self.thumb_cache = OrderedDict()   # Browse 7TV previews; only the last THUMB_CACHE_MAX are kept
             self.dlq = queue.Queue()
@@ -2486,6 +2628,8 @@ def run_gui(start_hidden=False):
             self.root.after(300, self._start_tray)
             self.root.after(400, self._after_start)
             self.root.after(1500, self._watch_clipboard)
+            self.root.after(3000, self._prebuild_flyout)
+            self.root.after(10000, self._drain_dump)
 
         # ================= layout =================
         def ico(self, name, color="#ffffff", size=16):
@@ -2662,7 +2806,10 @@ def run_gui(start_hidden=False):
             cv_wrap.grid_rowconfigure(0, weight=1)
             self.canvas = tk.Canvas(cv_wrap, bg=C["discord"], highlightthickness=0, bd=0)
             self.canvas.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
-            self.canvas.bind("<Configure>", lambda _e: self.refresh_preview())
+            # Only redraw when the preview's size really changed, and once the resizing stops. Before, every
+            # <Configure> (tab switch back, restoring the window, each step of a resize) re-made every frame
+            # of the preview on the UI thread, which froze the window for up to a second.
+            self.canvas.bind("<Configure>", lambda e: self._on_canvas_size("prev", e, self.refresh_preview))
             nrow = ctk.CTkFrame(prev, fg_color="transparent")
             nrow.grid(row=2, column=0, sticky="ew", padx=18, pady=16)
             nrow.grid_columnconfigure(1, weight=1)
@@ -2809,7 +2956,11 @@ def run_gui(start_hidden=False):
                 except Exception as e:  # noqa
                     self.log_lines.append(time.strftime("%H:%M:%S  ") + f"UI error: {e!r}")
                     log_error("Error in the window", e)
-            self.root.after(40, self._poll)
+            try:
+                hidden = self.root.state() in ("iconic", "withdrawn")
+            except Exception:
+                hidden = False
+            self.root.after(150 if hidden else 40, self._poll)
 
         def ui(self, fn):
             self.q.put(fn)
@@ -3192,6 +3343,22 @@ def run_gui(start_hidden=False):
             self.update_texts()
 
         # ================= preview =================
+        def _on_canvas_size(self, key, e, redraw):
+            sizes = self.__dict__.setdefault("_canvas_sizes", {})
+            jobs = self.__dict__.setdefault("_canvas_jobs", {})
+            size = (e.width, e.height)
+            if size[0] < 2 or size[1] < 2 or sizes.get(key) == size:
+                return                              # same size (tab switch, restore): what's drawn is still right
+            first = key not in sizes
+            sizes[key] = size
+            if jobs.get(key):
+                self.root.after_cancel(jobs[key])
+
+            def run():
+                jobs[key] = None
+                redraw()
+            jobs[key] = self.root.after(1 if first else 120, run)
+
         def refresh_preview(self):
             if not hasattr(self, "fit_seg"):
                 return
@@ -3200,6 +3367,7 @@ def run_gui(start_hidden=False):
                 self.anim_job = None
             cv = self.canvas
             cv.delete("all")
+            self._prev_gen = getattr(self, "_prev_gen", 0) + 1    # frames still being made for the old view are dropped
             cw, ch = max(60, cv.winfo_width()), max(60, cv.winfo_height())
             it = self.current
             if it is None or it["frames"] is None:
@@ -3222,19 +3390,36 @@ def run_gui(start_hidden=False):
             lab = 24 if n > 1 else 0          # room for each piece's :name: under it
             pt = max(8, min(s["tile"] * 2, (cw - 40 - gap * (cols - 1)) // cols,
                             (ch - 40 - lab * rows - gap * (rows - 1)) // rows))
-            comp = compose(frames[:300], cols, rows, pt, s["fit"])
             W, H = cols * pt + gap * (cols - 1), rows * (pt + lab) + gap * (rows - 1)
             pos = [(c * (pt + gap), r * (pt + lab + gap)) for r in range(rows) for c in range(cols)]
-            imgs = []
-            for f, d in comp:
-                if n > 1:
-                    sheet = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-                    for i, (px, py) in enumerate(pos):
-                        c, r = i % cols, i // cols
-                        sheet.paste(f.crop((c * pt, r * pt, (c + 1) * pt, (r + 1) * pt)), (px, py))
-                    f = sheet
-                imgs.append((ImageTk.PhotoImage(f), d))
+
+            def sheet(f):
+                if n == 1:
+                    return f
+                out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+                for i, (px, py) in enumerate(pos):
+                    c, r = i % cols, i // cols
+                    out.paste(f.crop((c * pt, r * pt, (c + 1) * pt, (r + 1) * pt)), (px, py))
+                return out
+            # The first frame is drawn right away; the other frames (up to ~0.5 s of work for a big animated
+            # emote) are made on a background thread, so the window never freezes while they're prepared.
+            gen = self._prev_gen
+            f0, d0 = compose(frames[:1], cols, rows, pt, s["fit"])[0]
+            imgs = [(ImageTk.PhotoImage(sheet(f0)), d0)]
             self.anim_imgs = imgs
+            if len(frames) > 1:
+                fit, todo = s["fit"], frames[:300]
+
+                def job():
+                    if gen != self._prev_gen:              # already outdated (another option or emote)
+                        return
+                    try:
+                        done = [(sheet(f), d) for f, d in compose(todo, cols, rows, pt, fit)]
+                    except Exception as e:  # noqa
+                        log_error("Couldn't draw the preview", e)
+                        return
+                    self.ui(lambda: self._preview_ready(gen, done))
+                self._preview_pool().submit(job)
             x0, y0 = (cw - W) // 2, (ch - H) // 2
             for px, py in pos:
                 cv.create_rectangle(x0 + px - 1, y0 + py - 1, x0 + px + pt, y0 + py + pt, outline="#4a4d57")
@@ -3251,10 +3436,38 @@ def run_gui(start_hidden=False):
                 self.info_lbl.configure(text=f"{'1 emote' if n == 1 else f'{n} pieces · {cols} wide × {rows} tall'}"
                                              f" · square {fmt}{'s' if n > 1 else ''}")
             self.update_texts()
-            if len(self.anim_imgs) > 1:
-                self._animate(0)
+
+        def _preview_pool(self):
+            if getattr(self, "_prev_pool", None) is None:
+                from concurrent.futures import ThreadPoolExecutor
+                self._prev_pool = ThreadPoolExecutor(max_workers=1)
+            return self._prev_pool
+
+        def _preview_ready(self, gen, sheets):
+            """Turns the prepared frames into images a few at a time, then starts the animation."""
+            out = []
+
+            def chunk(i=0):
+                if gen != self._prev_gen:
+                    return
+                for f, d in sheets[i:i + 16]:
+                    out.append((ImageTk.PhotoImage(f), d))
+                if i + 16 < len(sheets):
+                    self.root.after(1, chunk, i + 16)
+                    return
+                self.anim_imgs = out
+                if self.anim_job:
+                    self.root.after_cancel(self.anim_job)
+                    self.anim_job = None
+                if len(out) > 1:
+                    self._animate(0)
+            chunk()
 
         def _animate(self, i):
+            # Paused while it can't be seen (other tab, minimized, in the tray): no work for hidden frames.
+            if not showing(self.canvas):
+                self.anim_job = self.root.after(250, self._animate, i)
+                return
             img, d = self.anim_imgs[i]
             self.canvas.itemconfigure(self.img_id, image=img)
             self.anim_job = self.root.after(d, self._animate, (i + 1) % len(self.anim_imgs))
@@ -3270,10 +3483,10 @@ def run_gui(start_hidden=False):
             self.save_menu.set(SAVE_PRESETS.get(self.cfg.get("save_preset", "app"), "App folder"))
             self.path_lbl.configure(text=f"  {self.out_dir()}", image=self.ico("folder", C["faint"], 13), compound="left")
 
-        def on_save_preset(self, label):
-            key = next(k for k, v in SAVE_PRESETS.items() if v == label)
+        def on_save_preset(self, label, parent=None):
+            key = next((k for k, v in SAVE_PRESETS.items() if v == label), "app")
             if key == "custom":
-                d = filedialog.askdirectory(title="Pick where emotes are saved",
+                d = filedialog.askdirectory(title="Pick where emotes are saved", parent=parent or self.root,
                                             initialdir=self.cfg.get("out_dir") or str(self.out_dir()))
                 if not d:
                     self._sync_save_to()
@@ -3416,6 +3629,10 @@ def run_gui(start_hidden=False):
                             width=max(120, 8 * len(label) + 40)).pack(side="left", padx=(8, 0))
             return top
 
+        def _drain_dump(self):
+            drain_session_dump()        # cheap: one file size check
+            self.root.after(10000, self._drain_dump)
+
         def _mark_log_btn(self):
             n = len(ERRORS_THIS_RUN)
             try:
@@ -3539,9 +3756,49 @@ def run_gui(start_hidden=False):
             threading.Thread(target=lambda: self.ui(lambda e=job(): done(e)), daemon=True).start()
 
         def open_settings(self, page="General"):
-            if getattr(self, "settings_win", None) is not None and self.settings_win.winfo_exists():
-                self.settings_win.lift()
-                return
+            """The Settings window. It's made once and only hidden when you close it, and each page is built
+            the first time you open it, so switching pages is instant. A page that fails to build shows a
+            short message instead of breaking the window (the error goes to the error log)."""
+            win = getattr(self, "settings_win", None)
+            if win is not None and win.winfo_exists():
+                try:
+                    win._reopen(page)
+                    return
+                except Exception as e:  # noqa
+                    log_error("Couldn't reopen Settings", e)
+                    try:
+                        win.destroy()
+                    except Exception:
+                        pass
+            try:
+                self._build_settings(page)
+            except Exception as e:  # noqa
+                log_error("Couldn't open Settings", e)
+                try:
+                    if getattr(self, "settings_win", None) is not None:
+                        self.settings_win.destroy()
+                except Exception:
+                    pass
+                self.settings_win = None
+                self.toast("Settings couldn't open", "The error was saved in the Log. Please report it.", "err")
+
+        def _apply_cfg_to_controls(self):
+            """After Reset: show the restored options in the main window too."""
+            try:
+                self.auto = bool(self.cfg.get("auto_grid", True))
+                self.cols_var.set(int(self.cfg["cols"]))
+                self.rows_var.set(int(self.cfg["rows"]))
+                inv_f = {v: k for k, v in FITS.items()}
+                self.fit_seg.set(inv_f.get(self.cfg["fit"], "Fill"))
+                self.target = self.cfg.get("target", "emoji")
+                self.target_seg.set("Sticker" if self.target == "sticker" else "Emoji")
+                self._apply_target()
+                self._sync_save_to()
+                self.refresh_preview()
+            except Exception as e:  # noqa
+                log_error("Couldn't refresh the window after reset", e)
+
+        def _build_settings(self, page):
             top = self.dialog("Settings", 820, 620)
             self.settings_win = top
             top.grid_columnconfigure(1, weight=1)
@@ -3553,12 +3810,16 @@ def run_gui(start_hidden=False):
             hd = ctk.CTkFrame(nav, fg_color="transparent")
             hd.pack(fill="x", padx=16, pady=(20, 18))
             if getattr(self, "_logo", None) is not None:
-                ctk.CTkLabel(hd, text="", image=ctk.CTkImage(self._logo._light_image, self._logo._light_image,
-                                                             size=(28, 28))).pack(side="left", padx=(0, 10))
+                try:
+                    ctk.CTkLabel(hd, text="", image=ctk.CTkImage(self._logo._light_image, self._logo._light_image,
+                                                                 size=(28, 28))).pack(side="left", padx=(0, 10))
+                except Exception:
+                    pass
             tx = ctk.CTkFrame(hd, fg_color="transparent")
             tx.pack(side="left")
             self.label(tx, "Settings", 15, bold=True, anchor="w").pack(anchor="w")
-            self.label(tx, f"v{__version__} · {KIND_LABEL[install_kind()]}", 11, "faint", anchor="w").pack(anchor="w")
+            self.label(tx, f"v{__version__} · {KIND_LABEL.get(install_kind(), '')}", 11, "faint",
+                       anchor="w").pack(anchor="w")
             body = ctk.CTkScrollableFrame(top, fg_color="transparent", scrollbar_button_color=C["card_hi"],
                                           scrollbar_button_hover_color=C["border"])
             body.grid(row=0, column=1, sticky="nsew", padx=28, pady=(22, 0))
@@ -3568,21 +3829,40 @@ def run_gui(start_hidden=False):
             ok_lbl = ctk.CTkLabel(foot, text="  Changes are saved automatically", font=self.F(12),
                                   text_color=C["faint"], image=self.ico("check", C["faint"], 13), compound="left")
             ok_lbl.pack(side="left")
-            self.button(foot, "Done", top.destroy, "accent", width=110).pack(side="right")
             navs = {}
+            built = {}                       # page name -> its frame (kept, so switching back is instant)
+            cur = {"page": None, "parent": None}
+
+            def alive():
+                try:
+                    return bool(top.winfo_exists())
+                except Exception:
+                    return False
+
+            def hide():
+                try:
+                    top.grab_release()
+                except Exception:
+                    pass
+                top.withdraw()
+            self.button(foot, "Done", hide, "accent", width=110).pack(side="right")
+            top.protocol("WM_DELETE_WINDOW", hide)
 
             def save():
                 save_config(self.cfg)
 
+            def P():
+                return cur["parent"]
+
             def head(title, sub):
-                self.label(body, title, 20, bold=True, anchor="w").grid(row=0, column=0, sticky="ew")
-                self.label(body, sub, 12, "muted", anchor="w").grid(row=1, column=0, sticky="ew", pady=(2, 16))
+                self.label(P(), title, 20, bold=True, anchor="w").grid(row=0, column=0, sticky="ew")
+                self.label(P(), sub, 12, "muted", anchor="w").grid(row=1, column=0, sticky="ew", pady=(2, 16))
 
             def group(row, title=None):
                 if title:
-                    self.section(body, title).grid(row=row, column=0, sticky="ew", pady=(4, 6))
+                    self.section(P(), title).grid(row=row, column=0, sticky="ew", pady=(4, 6))
                     row += 1
-                g = ctk.CTkFrame(body, fg_color=C["card"], corner_radius=14, border_width=1, border_color=C["border"])
+                g = ctk.CTkFrame(P(), fg_color=C["card"], corner_radius=14, border_width=1, border_color=C["border"])
                 g.grid(row=row, column=0, sticky="ew", pady=(0, 14))
                 g.grid_columnconfigure(0, weight=1)
                 g._rows = 0
@@ -3619,16 +3899,29 @@ def run_gui(start_hidden=False):
                                          button_hover_color="#ffffff", fg_color=C["card_hi"])
                 return make
 
-            def clear():
-                for w in body.winfo_children():
-                    w.destroy()
+            def rebuild(name):
+                """Builds a page again the next time it's shown (now, if it's the open one). Safe to call
+                from late callbacks, even after the window was closed."""
+                if not alive():
+                    return
+                f = built.pop(name, None)
+                if f is not None:
+                    try:
+                        f.destroy()
+                    except Exception:
+                        pass
+                if cur["page"] == name:
+                    cur["page"] = None
+                    go(name)
 
             def page_general():
-                clear()
                 head("General", "How the app behaves on your PC.")
                 g, row = group(2, "Window and tray")
                 line(g, "Keep running in the tray", "Closing the window hides it to the tray instead of quitting.",
                      switch("close_to_tray"))
+                line(g, "Start minimized", "Opens in the tray without showing the window (on the taskbar if "
+                     "“Keep running in the tray” is off). Click the tray icon to open it.",
+                     switch("start_minimized"))
                 if sys.platform.startswith("win"):
                     line(g, "Start with Windows", "Starts quietly in the tray when you sign in.",
                          switch("autostart", lambda on: (set_autostart(on), self.cfg.update(autostart=on), save()),
@@ -3638,18 +3931,33 @@ def run_gui(start_hidden=False):
                      switch("watch_clipboard"))
 
             def page_saving():
-                clear()
                 head("Saving", "Where emotes go and how they're made.")
                 g, row = group(2, "Location")
+                path = None
 
                 def loc(gg):
                     f = ctk.CTkFrame(gg, fg_color="transparent")
+
+                    def pick(v):
+                        # The folder picker belongs to this window. Without that it opened behind Settings,
+                        # which waited for it, so Settings looked frozen.
+                        try:
+                            top.grab_release()
+                        except Exception:
+                            pass
+                        try:
+                            self.on_save_preset(v, parent=top)
+                        finally:
+                            if alive():
+                                m.set(SAVE_PRESETS.get(self.cfg.get("save_preset", "app"), "App folder"))
+                                if path is not None:
+                                    path.configure(text=str(self.out_dir()))
+                                top.after(100, lambda: alive() and top.winfo_viewable() and top.grab_set())
                     m = ctk.CTkOptionMenu(f, values=list(SAVE_PRESETS.values()), width=170, height=32, corner_radius=8,
                                           font=self.F(12), dropdown_font=self.F(12), fg_color=C["field"],
                                           button_color=C["card_hi"], button_hover_color=C["border"], text_color=C["text"],
                                           dropdown_fg_color=C["card_hi"], dropdown_hover_color=C["border"],
-                                          dropdown_text_color=C["text"],
-                                          command=lambda v: (self.on_save_preset(v), path.configure(text=str(self.out_dir()))))
+                                          dropdown_text_color=C["text"], command=pick)
                     m.set(SAVE_PRESETS.get(self.cfg.get("save_preset", "app"), "App folder"))
                     m.pack(side="left")
                     return f
@@ -3667,13 +3975,12 @@ def run_gui(start_hidden=False):
                 def size(gg):
                     sg = self.segmented(gg, ["128 px", "96 px", "64 px"], lambda v: (self.cfg.update(tile=int(v.split()[0])),
                                                                                     save(), self.refresh_preview()))
-                    sg.set(f"{self.cfg['tile']} px" if self.cfg["tile"] in (128, 96, 64) else "128 px")
+                    sg.set(f"{self.cfg.get('tile')} px" if self.cfg.get("tile") in (128, 96, 64) else "128 px")
                     return sg
                 line(g, "Piece size", "128 px is Discord's emoji size. Big video emotes may be shrunk to fit 256 KB.", size)
                 line(g, "Also keep the original file", "Saves the file from 7TV next to the pieces.", switch("keep_original"))
 
             def page_updates():
-                clear()
                 head("Updates", "New versions come straight from GitHub.")
                 g, row = group(2)
                 line(g, "Check for updates when the app starts", None, switch("check_updates"))
@@ -3686,16 +3993,16 @@ def run_gui(start_hidden=False):
                 def now(gg):
                     f = ctk.CTkFrame(gg, fg_color="transparent")
                     self.button(f, "What's new", self.show_changelog, "flat", width=100, height=32).pack(side="left", padx=(0, 6))
-                    self.button(f, "Check now", lambda: (self.check_updates(True), top.after(1500, page_updates)), "ghost",
-                                width=110, height=32, image=self.ico("refresh", C["text"], 13), compound="left").pack(side="left")
+                    self.button(f, "Check now", lambda: (self.check_updates(True), top.after(1500, lambda: rebuild("Updates"))),
+                                "ghost", width=110, height=32, image=self.ico("refresh", C["text"], 13),
+                                compound="left").pack(side="left")
                     return f
                 line(g, f"Version {__version__}", st_txt.get(self.upd_state, "Not checked yet"), now)
 
             def page_about():
-                clear()
                 head("About", "Emotes Downloader, made by ISdook.")
                 g, row = group(2)
-                line(g, "Emotes Downloader", f"Version {__version__} · {KIND_LABEL[install_kind()]} · 7TV emotes to Discord",
+                line(g, "Emotes Downloader", f"Version {__version__} · {KIND_LABEL.get(install_kind(), '')} · 7TV emotes to Discord",
                      lambda gg: self.button(gg, "GitHub", lambda: __import__("webbrowser").open(f"https://github.com/{GITHUB_REPO}"),
                                             "ghost", width=100, height=32, image=self.ico("external", C["text"], 13), compound="left"))
                 line(g, "Settings file", str(CONFIG_PATH),
@@ -3715,20 +4022,25 @@ def run_gui(start_hidden=False):
 
                 def reset(gg):
                     def do():
-                        keep = {k: self.cfg.get(k) for k in ("last_version", "told_tray")}
+                        # Keep the Discord login: the Discord code holds on to this exact dict, so clearing it
+                        # used to leave the login in a dict that was never saved again (lost on restart).
+                        keep = {k: self.cfg.get(k) for k in ("last_version", "told_tray", "discord_public")}
                         self.cfg.clear()
                         self.cfg.update(DEFAULTS)
                         self.cfg.update({k: v for k, v in keep.items() if v is not None})
+                        self.discord.d = self.cfg.setdefault("discord_public", {})
                         save()
-                        self._sync_save_to()
-                        self.refresh_preview()
+                        self._apply_cfg_to_controls()
                         self.say("Settings were reset.", "ok")
-                        page_about()
+                        for n_ in list(built):
+                            if n_ != "About":
+                                rebuild(n_)
+                        top.after(10, lambda: rebuild("About"))   # not from inside this button's own click
                     return self.button(gg, "Reset", do, "ghost", width=90, height=32, text_color=C["bad"])
-                line(g, "Reset all settings", "Puts every option back to how it was on first start.", reset)
+                line(g, "Reset all settings", "Puts every option back to how it was on first start. "
+                     "Your Discord login is kept.", reset)
 
             def page_discord():
-                clear()
                 head("Discord", "Send emotes and stickers straight to your servers.")
                 pub = self.discord
                 web = __import__("webbrowser").open
@@ -3737,7 +4049,7 @@ def run_gui(start_hidden=False):
                     g, row = group(row, "Log in")
                     line(g, "Log in with Discord", "Your browser opens Discord's login page. Press Authorize and "
                          "you're done. No bot to set up.", lambda gg: self.button(
-                             gg, "Log in with Discord", lambda: self.discord_login(then=lambda ok: page_discord()),
+                             gg, "Log in with Discord", lambda: self.discord_login(then=lambda ok: rebuild("Discord")),
                              "discord", width=190, height=38, image=self.ico("send", "#ffffff", 14), compound="left"),
                          wrap=300)
                     g2, row = group(row, "How it works")
@@ -3753,18 +4065,22 @@ def run_gui(start_hidden=False):
 
                 def do_logout():
                     def job():
-                        pub.logout()
-                        self.ui(lambda: (self.toast("Logged out of Discord", "", "info"), page_discord()))
+                        try:
+                            pub.logout()
+                        except Exception as e:  # noqa
+                            log_error("Discord logout", e)
+                        self.ui(lambda: (self.toast("Logged out of Discord", "", "info"), rebuild("Discord")))
                     threading.Thread(target=job, daemon=True).start()
                 line(g, f"Logged in as {pub.user.get('name', '?')}", "Your login is stored encrypted on this PC.",
                      lambda gg: self.button(gg, "Log out", do_logout, "ghost", width=100, height=32, text_color=C["bad"]))
                 line(g, "Switch account", "Log in with a different Discord account.",
                      lambda gg: self.button(gg, "Switch", lambda: self.discord_login(
-                         switch=True, then=lambda ok: page_discord()), "ghost", width=100, height=32))
-                line(g, "Add the bot to a server", "It only asks for permission to add emojis and stickers.",
+                         switch=True, then=lambda ok: rebuild("Discord")), "ghost", width=100, height=32))
+                line(g, "Add the bot to a server", "It asks to manage emojis and stickers, and to read the audit log "
+                     "so it can post emote changes in a log channel.",
                      lambda gg: self.button(gg, "Invite bot", lambda: web(pub.invite_url()), "ghost", width=110,
                                             height=32, image=self.ico("external", C["text"], 13), compound="left"))
-                line(g, "Dashboard website", "See and manage your servers' emojis in the browser.",
+                line(g, "Dashboard website", "Manage emojis, browse 7TV, set who can use the bot and where it logs changes.",
                      lambda gg: self.button(gg, "Open", lambda: web(pub.dashboard_url()), "ghost", width=100,
                                             height=32, image=self.ico("external", C["text"], 13), compound="left"))
                 line(g, "Open “Send to Discord” after saving", "Shows your servers as soon as an emote or sticker is saved.",
@@ -3774,13 +4090,46 @@ def run_gui(start_hidden=False):
                      "Discord": ("send", page_discord), "Updates": ("refresh", page_updates),
                      "About": ("external", page_about)}
 
+            def build(name):
+                pf = ctk.CTkFrame(body, fg_color="transparent")
+                pf.grid_columnconfigure(0, weight=1)
+                cur["parent"] = pf
+                try:
+                    pages[name][1]()
+                except Exception as e:  # noqa   error boundary: one broken page never breaks the window
+                    log_error(f"Settings page “{name}” couldn't load", e)
+                    pf.destroy()
+                    pf = ctk.CTkFrame(body, fg_color="transparent")
+                    pf.grid_columnconfigure(0, weight=1)
+                    cur["parent"] = pf
+                    head(name, "This page couldn't load.")
+                    g, _ = group(2)
+                    line(g, "Something went wrong", "The error was saved in the Log. Resetting the settings "
+                         "usually fixes it; your Discord login is kept.", lambda gg: self.button(
+                             gg, "Show error", lambda: self.show_log("Errors"), "ghost", width=110, height=32), wrap=330)
+                return pf
+
             def go(name):
+                if name not in pages:
+                    name = "General"
                 for n_, b_ in navs.items():
                     on = n_ == name
                     b_.configure(fg_color=C["card_hi"] if on else "transparent",
                                  text_color=C["text"] if on else C["muted"],
                                  image=self.ico(pages[n_][0], C["accent"] if on else C["muted"], 15))
-                pages[name][1]()
+                if cur["page"] == name and name in built:
+                    return
+                old = built.get(cur["page"])
+                if old is not None:
+                    old.grid_remove()
+                if name not in built:
+                    built[name] = build(name)
+                built[name].grid(row=0, column=0, sticky="nsew")
+                cur["page"] = name
+                try:
+                    body._parent_canvas.yview_moveto(0)
+                except Exception:
+                    pass
             for name, (icon, _) in pages.items():
                 b_ = ctk.CTkButton(nav, text="  " + name, anchor="w", height=38, corner_radius=10,
                                    fg_color="transparent", hover_color=C["card_hi"], text_color=C["muted"],
@@ -3788,8 +4137,27 @@ def run_gui(start_hidden=False):
                                    command=lambda n_=name: go(n_))
                 b_.pack(fill="x", padx=10, pady=2)
                 navs[name] = b_
-            go(page if page in pages else "General")
 
+            def reopen(page_=None):
+                # Pages show live state (login, update status, save folder): build them fresh on reopen.
+                for n_ in list(built):
+                    f = built.pop(n_)
+                    try:
+                        f.destroy()
+                    except Exception:
+                        pass
+                cur["page"] = None
+                self.root.update_idletasks()
+                w, h = 820, 620
+                x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
+                y = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 3
+                top.geometry(f"{w}x{h}+{max(0, x)}+{max(0, y)}")
+                top.deiconify()
+                top.lift()
+                go(page_ if page_ in pages else "General")
+                top.after(200, lambda: alive() and top.winfo_viewable() and top.grab_set())
+            top._reopen = reopen
+            go(page if page in pages else "General")
 
         # ================= tabs =================
         def switch_tab(self, name):
@@ -3989,7 +4357,7 @@ def run_gui(start_hidden=False):
             cw.grid_rowconfigure(0, weight=1)
             self.conv_canvas = tk.Canvas(cw, bg=C["discord"], highlightthickness=0, bd=0)
             self.conv_canvas.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
-            self.conv_canvas.bind("<Configure>", lambda _e: self._conv_draw())
+            self.conv_canvas.bind("<Configure>", lambda e: self._on_canvas_size("conv", e, self._conv_draw))
             info = ctk.CTkFrame(mid, fg_color="transparent")
             info.grid(row=2, column=0, sticky="ew", padx=18, pady=14)
             info.grid_columnconfigure((0, 1), weight=1, uniform="info")
@@ -4354,7 +4722,9 @@ def run_gui(start_hidden=False):
                          f"{'s' if res['frames'] > 1 else ''}  ·  {kb:,} KB" + (f"  ·  {res['note']}" if res["note"] != "full quality" else ""),
                     text_color=C["warn"] if res["over"] else C["good"])
             if self.conv_view == "After" and res is not None:
-                frames = load_frames(res["data"])
+                if res.get("_frames") is None:        # decoded once, not on every redraw
+                    res["_frames"] = load_frames(res["data"])
+                frames = res["_frames"]
                 pixel = self.cv_scale.get() == "Pixel art"
             elif it["frames"] is not None:
                 frames, pixel = it["frames"], False
@@ -4384,6 +4754,9 @@ def run_gui(start_hidden=False):
             cv.create_rectangle(x0 - 1, y0 - 1, x0 + nw, y0 + nh, outline="#4a4d57")
 
             def step(i=0):
+                if not showing(cv):                     # paused on the other tab / while minimized
+                    self.conv_anim = self.root.after(250, step, i)
+                    return
                 cv.itemconfigure(img_id, image=imgs[i][0])
                 self.conv_anim = self.root.after(imgs[i][1], step, (i + 1) % len(imgs))
             if len(imgs) > 1:
@@ -5138,6 +5511,18 @@ def run_gui(start_hidden=False):
 
         # ================= clipboard =================
         def _watch_clipboard(self):
+            # Reading the clipboard every second on the UI thread made the whole app hitch, because Windows
+            # makes the app that copied something produce the text first (slow for browsers, Office, images).
+            # Now it's only read when Windows says the clipboard changed, and not at all when this is off.
+            if not self.cfg.get("watch_clipboard", True):
+                self._last_clip = None
+                self.root.after(900, self._watch_clipboard)
+                return
+            seq = clipboard_seq()
+            if self._last_clip is not None and seq is not None and seq == getattr(self, "_clip_seq", None):
+                self.root.after(500, self._watch_clipboard)
+                return
+            self._clip_seq = seq
             try:
                 txt = self.root.clipboard_get()
             except Exception:
@@ -5411,26 +5796,28 @@ def run_gui(start_hidden=False):
                 if not st["anim"]:
                     st["ticking"] = False
                     return
-                if top.state() != "iconic":
-                    now = int(time.monotonic() * 1000)
-                    y0 = cv.canvasy(0)
-                    y1 = y0 + cv.winfo_height()
-                    for i, a in list(st["anim"].items()):
-                        if i >= len(st["refs"]) or st["refs"][i].id != a[0]:
-                            st["anim"].pop(i, None)
-                            continue
-                        _, cy = origin(i)
-                        if cy + CH < y0 or cy > y1:
-                            continue                    # off screen: don't spend time on it
-                        durs, total = st["durs"][a[0]]
-                        t_ = now % max(1, total)
-                        k = 0
-                        while k < len(durs) - 1 and t_ >= durs[k]:
-                            t_ -= durs[k]
-                            k += 1
-                        if k != a[1]:
-                            a[1] = k
-                            cv.itemconfigure(f"thumb{i}", image=st["imgs"][a[0]][k])
+                if not showing(cv):
+                    top.after(200, tick)                # minimized or hidden: check again later
+                    return
+                now = int(time.monotonic() * 1000)
+                y0 = cv.canvasy(0)
+                y1 = y0 + cv.winfo_height()
+                for i, a in list(st["anim"].items()):
+                    if i >= len(st["refs"]) or st["refs"][i].id != a[0]:
+                        st["anim"].pop(i, None)
+                        continue
+                    _, cy = origin(i)
+                    if cy + CH < y0 or cy > y1:
+                        continue                    # off screen: don't spend time on it
+                    durs, total = st["durs"][a[0]]
+                    t_ = now % max(1, total)
+                    k = 0
+                    while k < len(durs) - 1 and t_ >= durs[k]:
+                        t_ -= durs[k]
+                        k += 1
+                    if k != a[1]:
+                        a[1] = k
+                        cv.itemconfigure(f"thumb{i}", image=st["imgs"][a[0]][k])
                 top.after(15, tick)
 
             def redraw_all():
@@ -5659,18 +6046,38 @@ def run_gui(start_hidden=False):
             self.open_flyout(x, y)
 
         def close_flyout(self):
+            # Hidden, not destroyed: the panel is reused next time if nothing on it changed (instant open).
             if self.flyout is not None:
                 try:
-                    self.flyout.destroy()
+                    self.flyout.withdraw()
                 except Exception:
-                    pass
+                    self._drop_flyout_cache()
             self.flyout = None
             self._flyout_closed = time.time()
 
+        def _drop_flyout_cache(self):
+            c = getattr(self, "_fly_cache", None)
+            self._fly_cache = None
+            if c is not None:
+                try:
+                    c[0].destroy()
+                except Exception:
+                    pass
+
+        def _flyout_sig(self):
+            """Everything the panel shows. When this changes the panel is built again."""
+            upd = self.update_info["version"] if self.update_info else None
+            return (self.busy, self.status.cget("text") if self.busy else "", self.upd_state, upd,
+                    self.upd_progress if self.upd_state == "downloading" else 0, self.saved_count,
+                    self.cfg.get("save_preset", "app"), id(self.clip_ref) if self.clip_ref is not None else None,
+                    id(getattr(self, "_banner_ctk", None)))
+
         def _flyout_refresh(self):
-            if self.flyout is not None and self.flyout.winfo_exists():
+            was_open = self.flyout is not None and self.flyout.winfo_exists()
+            self._drop_flyout_cache()
+            if was_open:
                 x, y = self._flyout_anchor
-                self.close_flyout()
+                self.flyout = None
                 self._flyout_closed = 0
                 self.open_flyout(x, y, animate=False)
 
@@ -5693,7 +6100,6 @@ def run_gui(start_hidden=False):
                 return 0, 0, sw, sh - 48
 
         def open_flyout(self, x=None, y=None, animate=True):
-            L = self.FL
             if x is None:
                 x, y = self.root.winfo_pointerxy()
             self._flyout_anchor = (x, y)
@@ -5701,14 +6107,40 @@ def run_gui(start_hidden=False):
                 scale = ctk.ScalingTracker.get_widget_scaling(self.root)
             except Exception:
                 scale = 1.0
+            sig = self._flyout_sig()
+            c = getattr(self, "_fly_cache", None)
+            if c is not None and c[1] == sig and c[0].winfo_exists():
+                win = c[0]
+                for fn in getattr(win, "_resets", []):     # no row left highlighted from last time
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+            else:
+                self._drop_flyout_cache()
+                win = self._build_flyout()
+                self._fly_cache = (win, sig)
+            self.flyout = win
+            self._show_flyout(win, x, y, scale, animate)
+
+        def _prebuild_flyout(self):
+            """Builds the tray panel while the app is idle, so the first right-click opens it at once."""
+            try:
+                if self.tray and getattr(self, "_fly_cache", None) is None and self.flyout is None:
+                    self._fly_cache = (self._build_flyout(), self._flyout_sig())
+            except Exception as e:  # noqa
+                log_error("Couldn't prepare the tray panel", e)
+
+        def _build_flyout(self):
+            L = self.FL
             ic = self._icon_font()
             ICF = (ic, 13) if ic else (FAMILY, 13)
             win = tk.Toplevel(self.root)
+            win._resets = []
             win.withdraw()
             win.overrideredirect(True)
             win.attributes("-topmost", True)
             win.configure(bg=L["edge"])
-            self.flyout = win
             frame = ctk.CTkFrame(win, fg_color=L["bg"], corner_radius=0, border_width=0)
             frame.pack(fill="both", expand=True, padx=1, pady=1)
             body = ctk.CTkFrame(frame, fg_color="transparent", width=288)
@@ -5740,6 +6172,14 @@ def run_gui(start_hidden=False):
                 def click(_e=None):
                     self.close_flyout()
                     on_click()
+
+                def reset():
+                    f.configure(fg_color=base)
+                    if icon_lbl is not None and icon_base:
+                        icon_lbl.configure(text_color=icon_base)
+                    if text_lbl is not None and text_base:
+                        text_lbl.configure(text_color=text_base)
+                win._resets.append(reset)
                 for w in [f] + parts:
                     w.bind("<Enter>", enter)
                     w.bind("<Leave>", leave)
@@ -5872,7 +6312,21 @@ def run_gui(start_hidden=False):
             op.pack(side="left", fill="both", expand=True, padx=(0, 6))
             hoverable(op, op_parts, self.show_window, L["accent"], L["accent_hi"])
             hoverable(ex, ex_parts, self.quit_app, L["chip"], L["red_bg"], ei, L["red"], L["text"], et, L["red"], L["text"])
+            win.bind("<Escape>", lambda _e: self.close_flyout())
 
+            def lost(_e=None):
+                def check():
+                    if self.flyout is not win:
+                        return
+                    f = win.focus_get()
+                    if f is None or not str(f).startswith(str(win)):
+                        self.close_flyout()
+                win.after(120, check)
+            win.bind("<FocusOut>", lost)
+            win.update_idletasks()
+            return win
+
+        def _show_flyout(self, win, x, y, scale, animate):
             # place it next to the taskbar, like Windows' own flyouts
             win.update_idletasks()
             pw = int(304 * scale)
@@ -5887,22 +6341,23 @@ def run_gui(start_hidden=False):
             else:                        # side taskbar / auto-hide
                 fy, d = max(top + gap, min(y - ph + gap * 2, bottom - ph - gap)), 1
                 fx = right - pw - gap if x > (left + right) // 2 else left + gap
+            if animate:
+                try:
+                    win.attributes("-alpha", 0.0)
+                except Exception:
+                    pass
             win.geometry(f"{pw}x{ph}+{fx}+{fy + (10 * d if animate else 0)}")
             win.deiconify()
-            self._round_corners(win)
+            if not getattr(win, "_rounded", False):
+                self._round_corners(win)
+                win._rounded = True
             win.lift()
             win.focus_force()
-            win.bind("<Escape>", lambda _e: self.close_flyout())
-
-            def lost(_e=None):
-                def check():
-                    if self.flyout is not win:
-                        return
-                    f = win.focus_get()
-                    if f is None or not str(f).startswith(str(win)):
-                        self.close_flyout()
-                win.after(120, check)
-            win.bind("<FocusOut>", lost)
+            if not animate:
+                try:
+                    win.attributes("-alpha", 1.0)
+                except Exception:
+                    pass
             if animate:
                 try:
                     win.attributes("-alpha", 0.0)
@@ -6132,6 +6587,14 @@ def run_gui(start_hidden=False):
         root._dnd = None
     root.report_callback_exception = lambda t, v, tb: log_error("Error in the window", (t, v, tb))
     app = App(root)
+    # "Start minimized" (Settings → General). Not right after an update or a crash: those show a message.
+    just_updated = app.cfg.get("last_version") not in (None, __version__)
+    if not start_hidden and app.cfg.get("start_minimized") and not just_updated and not LAST_CRASH \
+            and not STARTUP_NOTE:
+        if app.cfg.get("close_to_tray", True):
+            start_hidden = True                   # to the tray, like starting with Windows
+        else:
+            root.after(50, root.iconify)          # no tray wanted: minimized on the taskbar
     if start_hidden:
         root.withdraw()
         root.after(4000, lambda: None if app.tray else app.show_window())  # no tray? show the window after all

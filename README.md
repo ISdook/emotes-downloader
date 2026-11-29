@@ -135,13 +135,19 @@ Open **Settings → Discord** (or press **Discord settings** under **Send to Dis
 - The Emotes Downloader server checks your permission in that server for every single emote, so nobody can use the bot on a server that isn't theirs.
 - **Switch account** and **Log out** are in the same place.
 
-### Dashboard website and /emote command
+### Dashboard website and bot commands
 
 You don't even need the app for quick ones:
 - **Website:** [emotes-downloader.isdook.workers.dev](https://emotes-downloader.isdook.workers.dev). Log in with Discord, pick a server, paste a 7TV link or drop image files. You can also see all the server's emojis and free slots, rename or delete emojis, and see who added what.
-- **In Discord:** type `/emote add` and paste a 7TV link (you need the Manage Expressions or Create Expressions permission). The name is optional: leave it empty and the bot uses the emote's name from 7TV.
+  - **Browse 7TV**: search 7TV, sort by Trending, Popular or New, show only animated or still emotes, and press **Add to server**. Keep the 7TV name or type your own, and cut wide emotes into pieces.
+  - **Settings** (Administrator or Manage Server): pick the **channels** where bot commands work and the **roles** that may use them, and a **log channel**. The log gets a message for every emote or sticker that is added, deleted or renamed, with who did it and when. Changes made in Discord itself show up within about a minute.
+- **In Discord:**
+  - `/emote add` with a 7TV link (you need Manage Expressions or Create Expressions). The name is optional: leave it empty and the bot uses the emote's name from 7TV.
+  - `/emote zip` and `/sticker zip` (Administrator or Manage Expressions): you get a private download link (15 minutes) for a ZIP of every emote or sticker in the server. The ZIP is made in your browser.
 
-Wide emotes are cut into pieces by themselves, both on the website and with `/emote add`: KEKW becomes `:KEKW1: :KEKW2: :KEKW3: :KEKW4:`. Type the pieces together, with no spaces, to show the whole emote. Don't want that? Untick **Cut wide emotes into pieces** on the website, or use `/emote add cut:False`. Each piece needs a free emoji slot.
+Wide emotes: on the website they're cut into pieces by themselves, and with `/emote add` add `cut:True`. KEKW becomes `:KEKW1: :KEKW2: :KEKW3: :KEKW4:`. Type the pieces together, with no spaces, to show the whole emote. Each piece needs a free emoji slot.
+
+The log needs the bot's **View Audit Log** permission, and **Send Messages** and **Embed Links** in the log channel. Servers that added the bot before v1.14 can get them by inviting it again from the Settings page.
 
 The website also shows how many servers use the bot, live. The bot's profile has the same count, a link to this page and the developer's name (ISdook).
 
@@ -171,7 +177,7 @@ Changes save instantly.
 
 | Page | Options |
 |---|---|
-| **General** | Keep running in the tray · Start with Windows · Notice copied 7TV links |
+| **General** | Keep running in the tray · Start minimized · Start with Windows · Notice copied 7TV links |
 | **Saving** | Save location · Piece size (128 / 96 / 64 px) · Also keep the original file |
 | **Discord** | Log in with Discord · Switch account · Log out · Invite the bot · Dashboard website · Open "Send to Discord" after saving |
 | **Updates** | Check for updates on start · Install updates automatically · Check now · What's new |

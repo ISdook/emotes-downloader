@@ -1,5 +1,5 @@
 // Runs after every deploy (GitHub Actions). Uses DISCORD_BOT_TOKEN from the environment; prints no secrets.
-//  * registers the /emote command (add, dashboard)
+//  * registers the /emote (add, zip, dashboard) and /sticker (zip) commands
 //  * points Discord's "Interactions Endpoint URL" at the Worker (Discord checks it right away)
 //  * keeps the bot's name and picture the same as the app ("Emotes Downloader", assets/icon.png)
 //  * sets the bio (GitHub link, developer, server count). The Worker refreshes the count every 30 minutes.
@@ -40,7 +40,13 @@ async function call(method, path, body) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 1. /emote command (guild only; the Worker checks Manage/Create Expressions for every use)
+// 1. Commands. PUT replaces the whole list, so commands are never duplicated.
+//   /emote add · /emote dashboard · /emote zip  and  /sticker zip
+// Discord's default_member_permissions only works on a whole top-level command. /emote also has "add",
+// which members with only "Create Expressions" may use, so /emote can't be hidden by permission; the Worker
+// checks Administrator / Manage Expressions on every /emote zip. /sticker only has "zip", so it's hidden
+// from everyone without Manage Expressions (Administrators always see it) and checked again by the Worker.
+const MANAGE_EXPRESSIONS = String(1n << 30n);
 await call("PUT", `/applications/${CLIENT_ID}/commands`, [{
   name: "emote",
   description: "Add 7TV emotes to this server",
@@ -51,14 +57,24 @@ await call("PUT", `/applications/${CLIENT_ID}/commands`, [{
       type: 1, name: "add", description: "Add a 7TV emote to this server",
       options: [
         { type: 3, name: "link", description: "7TV emote link, like https://7tv.app/emotes/…", required: true },
-        { type: 3, name: "name", description: "Optional. Leave empty to use the 7TV name. Wide emotes get 1, 2, 3… (KEKW1 KEKW2)", required: false, max_length: 32 },
-        { type: 5, name: "cut", description: "Cut wide emotes into pieces like :name1: :name2: (default: yes)", required: false },
+        { type: 3, name: "name", description: "Optional. Leave empty to use the 7TV name. Pieces get 1, 2, 3… (KEKW1 KEKW2)", required: false, max_length: 32 },
+        { type: 5, name: "cut", description: "Cut a wide emote into pieces like :name1: :name2: (default: no)", required: false },
       ],
     },
+    { type: 1, name: "zip", description: "Download every emote in this server as a ZIP (admins / Manage Expressions)" },
     { type: 1, name: "dashboard", description: "Open the Emotes Downloader dashboard" },
   ],
+}, {
+  name: "sticker",
+  description: "Stickers in this server",
+  contexts: [0],
+  integration_types: [0],
+  default_member_permissions: MANAGE_EXPRESSIONS,
+  options: [
+    { type: 1, name: "zip", description: "Download every sticker in this server as a ZIP (admins / Manage Expressions)" },
+  ],
 }]);
-console.log("✓ /emote command registered");
+console.log("✓ /emote and /sticker commands registered");
 
 // 2. Interactions endpoint. A new workers.dev address can take a few minutes to start answering.
 const app = await call("GET", "/applications/@me");
