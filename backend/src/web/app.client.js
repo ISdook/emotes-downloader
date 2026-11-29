@@ -121,7 +121,10 @@
 
   // ------------------------------------------------------------ landing
   function landing(needLogin) {
-    var feat = function (t, d) { return el("div", { class: "card" }, el("h3", { text: t }), el("p", { text: d })); };
+    var feat = function (t, d, href) {
+      if (!href) return el("div", { class: "card" }, el("h3", { text: t }), el("p", { text: d }));
+      return el("a", { class: "card link", href: href, target: "_blank", rel: "noopener" }, el("h3", { text: t + " ↗" }), el("p", { text: d }));
+    };
     show(
       el("section", { class: "hero" },
         el("h1", null, "Your 7TV emotes, ", el("span", { text: "in your Discord server" }), " in seconds"),
@@ -138,7 +141,8 @@
         feat("Commands in Discord", "/emote add with a 7TV link (add cut:True for pieces). /emote zip and /sticker zip download them all as a ZIP."),
         feat("Manage emojis", "See every emoji and free slots, rename or delete them in one place."),
         feat("Server settings", "Pick which channels and roles can use the bot, and a log channel that shows every emote and sticker change."),
-        feat("Desktop app", "For big batches, stickers and your own files, get the free Windows app.")));
+        feat("Desktop app", "For big batches, stickers and your own files, get the free Windows app.",
+          "https://github.com/ISdook/emotes-downloader")));
     liveCount();
     fetch("/api/config").then(function (r) { return r.json(); }).then(function (c) {
       var a = document.getElementById("addbot");
