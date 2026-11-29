@@ -86,8 +86,21 @@
     if (a && !e.ctrlKey && !e.metaKey && e.button === 0) { e.preventDefault(); navTo(a.getAttribute("href")); }
   });
 
+  // The Windows app, linked from every page (top bar), the start page and the server list.
+  var APP_URL = "https://github.com/ISdook/emotes-downloader";
+  function appBanner() {
+    return el("a", { class: "appbanner", href: APP_URL, target: "_blank", rel: "noopener" },
+      el("div", { class: "grow" },
+        el("div", { class: "t", text: "Emotes Downloader for Windows" }),
+        el("div", { class: "d", text: "The free desktop app: save 7TV emotes as Discord emojis and stickers, cut big ones into pieces, "
+          + "convert your own files, and send them all to your servers at once." })),
+      el("span", { class: "btn" }, "Get the desktop app ↗"));
+  }
+
   function renderNav() {
     clear(nav);
+    nav.appendChild(el("a", { href: APP_URL, target: "_blank", rel: "noopener", class: "btn ghost small navapp",
+      title: "The free Windows app on GitHub" }, "⬇ Desktop app"));
     if (ME) {
       nav.appendChild(el("a", { href: "/dashboard", "data-nav": true, class: "btn ghost small" }, "My servers"));
       nav.appendChild(el("span", { class: "me" }, el("img", { src: avatarUrl(ME), alt: "" }), el("span", { text: ME.name })));
@@ -123,7 +136,8 @@
   function landing(needLogin) {
     var feat = function (t, d, href) {
       if (!href) return el("div", { class: "card" }, el("h3", { text: t }), el("p", { text: d }));
-      return el("a", { class: "card link", href: href, target: "_blank", rel: "noopener" }, el("h3", { text: t + " ↗" }), el("p", { text: d }));
+      return el("a", { class: "card link hl", href: href, target: "_blank", rel: "noopener" }, el("h3", { text: t }), el("p", { text: d }),
+        el("span", { class: "btn small" }, "Get it on GitHub ↗"));
     };
     show(
       el("section", { class: "hero" },
@@ -141,8 +155,8 @@
         feat("Commands in Discord", "/emote add with a 7TV link (add cut:True for pieces). /emote zip and /sticker zip download them all as a ZIP."),
         feat("Manage emojis", "See every emoji and free slots, rename or delete them in one place."),
         feat("Server settings", "Pick which channels and roles can use the bot, and a log channel that shows every emote and sticker change."),
-        feat("Desktop app", "For big batches, stickers and your own files, get the free Windows app.",
-          "https://github.com/ISdook/emotes-downloader")));
+        feat("Desktop app for Windows", "Free. For big batches, stickers and your own files, and sending them all to Discord at once.",
+          APP_URL)));
     liveCount();
     fetch("/api/config").then(function (r) { return r.json(); }).then(function (c) {
       var a = document.getElementById("addbot");
@@ -190,7 +204,8 @@
           el("div", { class: "tabs" }, el("h2", { text: "Your servers" }), el("span", { class: "grow" }),
             el("button", { onclick: function () { go(true); } }, "Refresh")),
           ready, el("h2", { text: "Invite the bot" }), inv,
-          el("p", { class: "faint", text: "After inviting the bot, come back here. The list refreshes by itself." }));
+          el("p", { class: "faint", text: "After inviting the bot, come back here. The list refreshes by itself." }),
+          appBanner());
       }).catch(function (e) { show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: e.message }))); });
     };
     go(false);
