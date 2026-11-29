@@ -89,6 +89,20 @@ try {
   w = await waitSent((m) => m.webhook === r.token, 9000);
   check("/emote add cut:True names pieces <name>1..4, cut to fit 32 chars", w.hit && /Added in 4 pieces: `:a_very_long_emote_name_that_goe1:`.*`:a_very_long_emote_name_that_goe4:`/.test(w.hit.content), w.hit && w.hit.content);
 
+  // --- a cut that was asked for but can't be made adds nothing (before: one wide emote at the wrong size).
+  // Local Images can't cut GIFs, so the animated wide fake emote always fails here.
+  {
+    const before = (await fk("/_state")).emojis.length;
+    const a = await api("creator", "POST", `/api/guilds/${G}/7tv`, { link: "01AWIDE0000000000000000000", cut: true });
+    const after = (await fk("/_state")).emojis.length;
+    check("dashboard: failed cut adds nothing and says why", a.status === 502 && a.data.code === "cut_failed"
+      && /nothing was added/.test(a.data.error) && after === before, JSON.stringify(a));
+    r = await slash("creator", "emote", "add", [{ name: "link", value: "01AWIDE0000000000000000000" }, { name: "cut", value: true }]);
+    w = await waitSent((m) => m.webhook === r.token, 9000);
+    check("/emote add cut:True: failed cut adds nothing and says why", w.hit && /nothing was added/.test(w.hit.content)
+      && (await fk("/_state")).emojis.length === before, w.hit && w.hit.content);
+  }
+
   // --- zip commands
   r = await slash("creator", "emote", "zip");
   check("/emote zip refused for Create Expressions only", r.data.data.flags === 64 && /Administrator/.test(r.data.data.content), JSON.stringify(r.data));

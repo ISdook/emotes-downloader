@@ -692,7 +692,9 @@ async function sevenTvFile(info, file) {
 // Turns a 7TV emote into what gets uploaded: one emoji, or several pieces for a wide emote.
 //   cut = false  -> never cut
 // Returns { items: [{ name, image }], pieces, note }
-async function sevenTvEmoji(env, link, { name, cut = true } = {}) {
+//   strict = true -> when a cut was asked for and fails, nothing is added (the reason is shown instead of
+//                    quietly adding one wide emote at the wrong size)
+async function sevenTvEmoji(env, link, { name, cut = true, strict = false } = {}) {
   const info = await sevenTvLookup(env, link);
   // No name (or only spaces/symbols) → the emote's name on 7TV. Pieces get 1, 2, 3… added to it.
   const typed = cleanEmojiName(String(name || "").trim(), "");
@@ -714,6 +716,12 @@ async function sevenTvEmoji(env, link, { name, cut = true } = {}) {
         console.log("cut failed:", e && e.message);
         cutError = String((e && e.message) || e).slice(0, 200);
       }
+    } else {
+      cutError = "Cutting isn't available on this server";
+    }
+    if (strict) {
+      fail(502, `Couldn't cut this emote into ${grid.count} pieces right now, so nothing was added (${cutError}). `
+        + "Try again in a moment, or turn off Cut to add it in one piece.", { code: "cut_failed" });
     }
     note = "It's a wide emote, but it couldn't be cut into pieces right now, so it was added in one piece.";
   } else if (grid.count > 1) {
@@ -747,7 +755,7 @@ async function freeSlots(env, guildId, animated) {
 // with gaps; what was added is still returned.
 async function addSevenTv(env, { guildId, user, link, name, cut, source, audit }) {
   await checkUploadLimit(env, user.id);
-  const em = await sevenTvEmoji(env, link, { name, cut });
+  const em = await sevenTvEmoji(env, link, { name, cut, strict: !!cut });
   const free = await freeSlots(env, guildId, em.animated);
   const kind = em.animated ? "animated" : "static";
   if (free < em.items.length) {
