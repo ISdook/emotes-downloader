@@ -1024,9 +1024,20 @@ const SECURITY = {
   "referrer-policy": "strict-origin-when-cross-origin",
 };
 
+// The page links its script and styles with a short fingerprint of their content (/app.js?v=…). After a
+// deploy the URL changes, so browsers load the new files at once instead of a cached old copy for 5 minutes.
+function fingerprint(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(36);
+}
+const PAGE_V = PAGE
+  .replace('href="/app.css"', `href="/app.css?v=${fingerprint(CSS)}"`)
+  .replace('src="/app.js"', `src="/app.js?v=${fingerprint(CLIENT_JS)}"`);
+
 function page(env, req, status = 200, error = "") {
   const cfg = JSON.stringify({ client_id: env.DISCORD_CLIENT_ID, error }).replace(/</g, "\\u003c");
-  return new Response(PAGE.replace("__CONFIG__", cfg), {
+  return new Response(PAGE_V.replace("__CONFIG__", cfg), {
     status,
     headers: {
       "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...SECURITY,

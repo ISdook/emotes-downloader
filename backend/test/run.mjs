@@ -228,6 +228,16 @@ try {
       && b.posted.length === 20, JSON.stringify(b.posted.map((e) => e.title)));
   }
 
+  // --- the page links versioned files, so a deploy is picked up at once
+  {
+    const html = await (await fetch(`${W}/dashboard`)).text();
+    const js = /src="(\/app\.js\?v=[0-9a-z]+)"/.exec(html);
+    const css = /href="(\/app\.css\?v=[0-9a-z]+)"/.exec(html);
+    const jsOk = js && (await fetch(W + js[1])).status === 200;
+    const cssOk = css && (await fetch(W + css[1])).status === 200;
+    check("page links versioned app.js and app.css that load", !!(jsOk && cssOk), html.slice(0, 400));
+  }
+
   // --- unchanged things
   r = await fetch(`${W}/api/config`); const cfg = await r.json();
   check("invite asks for audit log + messages permissions", /permissions=8797166783616/.test(cfg.invite), cfg.invite);
