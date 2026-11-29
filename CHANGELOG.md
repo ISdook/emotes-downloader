@@ -2,6 +2,32 @@
 
 Every release gets an entry here. The release build fails without one, and the text becomes the GitHub release notes and the app's "What's new" window.
 
+## v1.14.0 — 2026-11-30
+- **New: Start minimized** in Settings → General. The app opens in the tray without showing the window
+- **Fixed: Settings could freeze or break**
+  - Picking **Custom folder…** in Settings → Saving opened the folder window behind Settings, so Settings looked frozen. It now opens on top
+  - Logging in, logging out or **Check now** no longer cause errors when you close Settings before they finish
+  - **Reset all settings** now keeps your Discord login (before, it could be lost after a restart)
+  - A damaged settings file no longer breaks the Settings window. Bad values go back to their defaults
+  - If a Settings page still can't load, it shows a short message (and saves the error) instead of a broken window
+- **Fixed: "The app closed unexpectedly" could show up when nothing crashed** (for example after shutting down Windows). Small problems the app recovered from are now saved as warnings in the Log
+- **Faster menus and Settings**
+  - Settings opens instantly the second time, and switching pages is instant
+  - The tray menu opens at once
+  - The app no longer reads the clipboard every second, which made it stutter for a moment. It only looks when you copy something
+  - Fixed a slowdown that grew every time you opened Settings, the Log or Send to Discord
+- **No more lag when switching tabs or opening the window from the taskbar**
+  - The preview is no longer redrawn from scratch when you switch between Emotes and Converter, restore the window or resize it. A big animated emote used to freeze the app for up to a second
+  - The preview is made in the background and shows its first frame right away
+  - Animations pause while you can't see them (other tab, minimized, in the tray) and continue when you come back
+- **Discord bot and website**
+  - `/emote add`: the name is optional (the 7TV name is used), and wide emotes are only cut when you add `cut:True`. Pieces are named like `KEKW1`, `KEKW2`…
+  - New `/emote zip` and `/sticker zip`: a private 15-minute link to a ZIP of every emote or sticker in the server (Administrator or Manage Expressions only)
+  - Website: **Browse 7TV** inside each server, with search, sorting, animated / still filter and **Add to server**
+  - Website: **Settings** for each server: allowed channels and roles for bot commands, and a **log channel** that shows every emote and sticker added, deleted or renamed, with who and when
+  - If a server has too many changes at once for the log to read, the log channel says so instead of skipping them quietly
+  - The bot now asks for **View Audit Log**, **Send Messages** and **Embed Links** (for the log). Invite it again from the website's Settings page to give it these
+
 ## v1.13.0 — 2026-11-28
 - **New error log.** Errors and crashes are now saved to a file, so they're still there after the app closes or crashes
   - Open it with **Log** (bottom right) → **Errors**, or Settings → About → **Error log**

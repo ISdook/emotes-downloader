@@ -13,18 +13,35 @@ import PAGE from "./web/index.html";
 import CSS from "./web/style.css";
 import CLIENT_JS from "./web/app.client.js";
 import ICON from "./web/icon.png";
+import JSZIP_JS from "./web/vendor/jszip.min.js";
 import { Buffer } from "node:buffer";
 import { pieceGrid, pieceNames, cutWithImages, shrinkWithImages } from "./pieces.js";
 import { botBio } from "./profile.js";
+import { AuditQueue, pollAuditLogs } from "./audit.js";
+import {
+  getSettings, cleanSettings, saveSettings, commandBlock, channelPerms, signExport, exportQuery, verifyExport,
+  exportFiles, proxyTarget, safeFileName, EXPORT_MINUTES, TEXT_CHANNEL_TYPES, COMMAND_CHANNEL_TYPES,
+} from "./guildcfg.js";
 
 const ADMIN = 1n << 3n;
 const MANAGE_GUILD = 1n << 5n;
+const VIEW_AUDIT_LOG = 1n << 7n;
+const VIEW_CHANNEL = 1n << 10n;
+const SEND_MESSAGES = 1n << 11n;
+const EMBED_LINKS = 1n << 14n;
 const MANAGE_EXPR = 1n << 30n;
 const CREATE_EXPR = 1n << 43n;
 const CAN_UPLOAD = ADMIN | MANAGE_EXPR | CREATE_EXPR;
-const CAN_MANAGE = ADMIN | MANAGE_EXPR;
+const CAN_MANAGE = ADMIN | MANAGE_EXPR;          // rename / delete, and /emote zip + /sticker zip
 const CAN_INVITE = ADMIN | MANAGE_GUILD;
-const BOT_PERMS = MANAGE_EXPR | CREATE_EXPR;
+const CAN_SETTINGS = ADMIN | MANAGE_GUILD;       // the dashboard's Settings page
+// What the bot asks for when invited: emojis & stickers, plus reading the audit log and posting the change log.
+const BOT_PERMS = MANAGE_EXPR | CREATE_EXPR | VIEW_AUDIT_LOG | VIEW_CHANNEL | SEND_MESSAGES | EMBED_LINKS;
+const NEED_TEXT = new Map([
+  [CAN_MANAGE, "You need the “Manage Expressions” permission in this server."],
+  [CAN_UPLOAD, "You need the “Manage Expressions” or “Create Expressions” permission in this server."],
+  [CAN_SETTINGS, "You need the “Manage Server” permission in this server to change its settings."],
+]);
 
 const EMOJI_LIMITS = [50, 100, 150, 250];
 const STICKER_LIMITS = [5, 15, 30, 60];
@@ -276,12 +293,7 @@ async function authorize(env, guildId, userId, need) {
   if (m.status === 404) fail(403, "You're not in this server.", { code: "not_member" });
   if (m.status !== 200) throw discordError(m);
   const { perms } = computePerms(guild, m.data, userId);
-  if (!(perms & need)) {
-    fail(403, need === CAN_MANAGE
-      ? "You need the “Manage Expressions” permission in this server."
-      : "You need the “Manage Expressions” or “Create Expressions” permission in this server.",
-      { code: "no_permission" });
-  }
+  if (!(perms & need)) fail(403, NEED_TEXT.get(need) || "You don't have permission for this.", { code: "no_permission" });
   return { guild, perms };
 }
 
@@ -582,7 +594,9 @@ function dataUri(bytes, mime) {
 }
 
 // The one place emojis are created (desktop app, dashboard, 7TV, /emote add all come here).
-async function createEmoji(env, { guildId, user, name, image, source }) {
+const VIA = { app: "Desktop app", web: "Dashboard", "7tv": "Dashboard (7TV)", command: "/emote add" };
+
+async function createEmoji(env, { guildId, user, name, image, source, audit }) {
   if (!EMOJI_NAME.test(name)) fail(400, "Emoji names can only use letters, numbers and _, 2–32 characters.");
   const m = /^data:image\/(png|gif|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(image || "");
   if (!m) fail(400, "The image must be a PNG, GIF, JPEG or WebP file.");
@@ -594,21 +608,25 @@ async function createEmoji(env, { guildId, user, name, image, source }) {
   const err = ok ? null : discordError(r);
   await logUpload(env, { guild_id: guildId, user_id: user.id, user_name: user.name, kind: "emoji", name, ok, error: err && err.message, source });
   if (!ok) throw err;
+  if (audit) {
+    audit.add(guildId, { action: "Added", type: "Emote", id: r.data.id, name: r.data.name, animated: !!r.data.animated,
+      user, via: VIA[source] || source });
+  }
   return { id: r.data.id, name: r.data.name, animated: !!r.data.animated };
 }
 
-async function apiAddEmoji(req, env, s, guildId) {
+async function apiAddEmoji(req, env, s, guildId, audit) {
   await authorize(env, guildId, s.user_id, CAN_UPLOAD);
   await checkUploadLimit(env, s.user_id);
   const body = await req.json().catch(() => fail(400, "Bad request."));
   const emoji = await createEmoji(env, {
     guildId, user: { id: s.user_id, name: s.user_name }, name: String(body.name || ""), image: String(body.image || ""),
-    source: s.kind === "app" ? "app" : "web",
+    source: s.kind === "app" ? "app" : "web", audit,
   });
   return json({ ok: true, emoji });
 }
 
-async function apiAddSticker(req, env, s, guildId) {
+async function apiAddSticker(req, env, s, guildId, audit) {
   await authorize(env, guildId, s.user_id, CAN_UPLOAD);
   await checkUploadLimit(env, s.user_id);
   const form = await req.formData().catch(() => fail(400, "Bad request."));
@@ -631,6 +649,8 @@ async function apiAddSticker(req, env, s, guildId) {
   await logUpload(env, { guild_id: guildId, user_id: s.user_id, user_name: s.user_name, kind: "sticker", name, ok,
     error: err && err.message, source: s.kind === "app" ? "app" : "web" });
   if (!ok) throw err;
+  audit.add(guildId, { action: "Added", type: "Sticker", id: r.data.id, name: r.data.name, format: r.data.format_type,
+    user: { id: s.user_id, name: s.user_name }, via: VIA[s.kind === "app" ? "app" : "web"] });
   return json({ ok: true, sticker: { id: r.data.id, name: r.data.name } });
 }
 
@@ -725,7 +745,7 @@ async function freeSlots(env, guildId, animated) {
 
 // Adds every item (one emoji or all pieces). One failed piece stops the rest so a half emote isn't left
 // with gaps; what was added is still returned.
-async function addSevenTv(env, { guildId, user, link, name, cut, source }) {
+async function addSevenTv(env, { guildId, user, link, name, cut, source, audit }) {
   await checkUploadLimit(env, user.id);
   const em = await sevenTvEmoji(env, link, { name, cut });
   const free = await freeSlots(env, guildId, em.animated);
@@ -740,7 +760,7 @@ async function addSevenTv(env, { guildId, user, link, name, cut, source }) {
   let error = null;
   for (const it of em.items) {
     try {
-      added.push(await createEmoji(env, { guildId, user, name: it.name, image: it.image, source }));
+      added.push(await createEmoji(env, { guildId, user, name: it.name, image: it.image, source, audit }));
     } catch (e) {
       error = e;
       break;
@@ -750,7 +770,7 @@ async function addSevenTv(env, { guildId, user, link, name, cut, source }) {
   return { added, pieces: em.pieces, note: em.note, error: error ? (error instanceof HttpError ? error.message : "Something went wrong.") : null };
 }
 
-async function apiAdd7tv(req, env, s, guildId) {
+async function apiAdd7tv(req, env, s, guildId, audit) {
   await authorize(env, guildId, s.user_id, CAN_UPLOAD);
   const body = await req.json().catch(() => fail(400, "Bad request."));
   if (body.dry === true) {                 // preview: how it would be cut, nothing is added
@@ -769,7 +789,7 @@ async function apiAdd7tv(req, env, s, guildId) {
   }
   const res = await addSevenTv(env, {
     guildId, user: { id: s.user_id, name: s.user_name }, link: body.link, name: body.name,
-    cut: body.cut !== false, source: "7tv",
+    cut: body.cut !== false, source: "7tv", audit,
   });
   return json({ ok: true, emoji: res.added[0], emojis: res.added, pieces: res.pieces, note: res.note, error: res.error });
 }
@@ -796,14 +816,44 @@ async function interactions(req, env, ctx) {
   if (!(await verifyInteraction(req, env, body))) return new Response("Bad signature", { status: 401 });
   const it = JSON.parse(body);
   if (it.type === 1) return json({ type: 1 });                       // PING
-  const reply = (content, ephemeral = true) => json({ type: 4, data: { content, flags: ephemeral ? 64 : 0, allowed_mentions: { parse: [] } } });
-  if (it.type !== 2 || !it.data || it.data.name !== "emote") return reply("Unknown command.");
+  // Every answer is ephemeral: only the person who used the command sees it.
+  const reply = (content, extra = {}) => json({ type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] }, ...extra } });
+  const cmd = it.data && it.data.name;
+  if (it.type !== 2 || (cmd !== "emote" && cmd !== "sticker")) return reply("Unknown command.");
   const sub = (it.data.options || [])[0] || {};
   const origin = new URL(req.url).origin;
-  if (sub.name === "dashboard") return reply(`Manage this server's emotes here: ${origin}/dashboard`);
-  if (sub.name !== "add") return reply("Unknown command.");
   if (!it.guild_id || !it.member) return reply("Use this command in a server.");
-  const perms = BigInt(it.member.permissions || "0");
+  const perms = BigInt(it.member.permissions || "0");     // signed by Discord: the member's permissions in this channel
+  const isAdmin = !!(perms & ADMIN);
+
+  // The server's own rules from the dashboard: Allowed Channels / Allowed Roles.
+  let settings;
+  try {
+    settings = await getSettings(env, it.guild_id);
+  } catch (e) {
+    console.log("settings read failed:", e && e.message);
+    return reply("Couldn't read this server's bot settings. Please try again in a moment.");
+  }
+  const blocked = commandBlock(settings, it, isAdmin);
+  if (blocked) return reply(`⛔ ${blocked}`);
+
+  if (sub.name === "zip") {
+    // Strict, on top of Allowed Roles: only Administrator or Manage Expressions, checked here every time.
+    if (!(perms & CAN_MANAGE)) {
+      return reply("⛔ Only members with **Administrator** or **Manage Expressions** can download all of this server's "
+        + (cmd === "emote" ? "emotes." : "stickers."));
+    }
+    const type = cmd === "emote" ? "emotes" : "stickers";
+    const link = await signExport(env, { type, guild: it.guild_id, uid: it.member.user.id });
+    const url = `${origin}/export?${exportQuery(link)}`;
+    return reply(
+      `Your download link for every ${type === "emotes" ? "emote (animated and still)" : "sticker"} in this server is ready.\n`
+      + `It works for ${EXPORT_MINUTES} minutes and only for you, so don't share it. The ZIP is made in your browser.`,
+      { components: [{ type: 1, components: [{ type: 2, style: 5, label: `Download ${type} (.zip)`, url }] }] });
+  }
+  if (cmd !== "emote") return reply("Unknown command.");
+  if (sub.name === "dashboard") return reply(`Manage this server's emotes here: ${origin}/dashboard/${it.guild_id}`);
+  if (sub.name !== "add") return reply("Unknown command.");
   if (!(perms & CAN_UPLOAD)) return reply("You need the “Manage Expressions” or “Create Expressions” permission to add emotes.");
   const opts = Object.fromEntries((sub.options || []).map((o) => [o.name, o.value]));
   const user = { id: it.member.user.id, name: it.member.user.global_name || it.member.user.username };
@@ -815,9 +865,11 @@ async function interactions(req, env, ctx) {
     });
   };
   ctx.waitUntil((async () => {
+    const audit = new AuditQueue(env, discord);
     try {
+      // name: optional (empty = the emote's 7TV name). cut: optional, off unless you pick True.
       const res = await addSevenTv(env, {
-        guildId: it.guild_id, user, link: opts.link, name: opts.name, cut: opts.cut !== false, source: "command",
+        guildId: it.guild_id, user, link: opts.link, name: opts.name, cut: opts.cut === true, source: "command", audit,
       });
       const tags = res.added.map((e) => `<${e.animated ? "a" : ""}:${e.name}:${e.id}>`).join("");
       let msg;
@@ -827,14 +879,141 @@ async function interactions(req, env, ctx) {
       } else {
         msg = `${tags} Added **:${res.added[0].name}:**`;
       }
-      if (res.note) msg += `\n${res.note}`;
+      if (res.note) msg += `\n${res.note}${res.pieces === 1 && !opts.cut && res.note.includes("wide") ? " Use `cut:True` to cut it into pieces." : ""}`;
       if (res.error) msg += `\n❌ Only ${res.added.length} of ${res.pieces} pieces were added: ${res.error}`;
       await followUp(msg.slice(0, 1990));
     } catch (err) {
       await followUp(`❌ ${err instanceof HttpError ? err.message : "Something went wrong. Please try again."}`);
     }
+    await audit.flush();
   })());
   return json({ type: 5 });                                         // "thinking…", answered by followUp
+}
+
+// ---------------------------------------------------------------- 7TV browser (dashboard)
+
+const SEVENTV_GQL = "https://7tv.io/v3/gql";
+const SEARCH_QUERY = `query SearchEmotes($query: String!, $page: Int, $limit: Int, $filter: EmoteSearchFilter, $sort: Sort) {
+  emotes(query: $query, page: $page, limit: $limit, filter: $filter, sort: $sort) {
+    count
+    items { id name animated host { url files { name width height format } } owner { display_name } }
+  }
+}`;
+const SEVENTV_SORTS = { trending: "TRENDING_DAY", top: "TOP", new: "NEW" };
+
+async function apiSevenTvSearch(req, env) {
+  const u = new URL(req.url);
+  const q = (u.searchParams.get("q") || "").trim().slice(0, 100);
+  let category = SEVENTV_SORTS[u.searchParams.get("sort")] || "TRENDING_DAY";
+  if (q && category === "TRENDING_DAY") category = "TOP";        // 7TV ranks search results by popularity
+  const anim = ["animated", "static"].includes(u.searchParams.get("anim")) ? u.searchParams.get("anim") : "all";
+  const page = Math.max(1, Math.min(100, Number(u.searchParams.get("page")) || 1));
+  const limit = 36;
+  const key = `7tv-${category}-${anim}-${page}-${encodeURIComponent(q.toLowerCase())}`.slice(0, 300);
+  const data = await cached(key, 120, async () => {
+    const r = await fetch(env.SEVENTV_GQL || SEVENTV_GQL, {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": "EmotesDownloader" },
+      body: JSON.stringify({ operationName: "SearchEmotes", query: SEARCH_QUERY, variables: {
+        query: q, page, limit,
+        filter: { category, exact_match: false, case_sensitive: false, ignore_tags: false, zero_width: false,
+          animated: anim === "animated", aspect_ratio: "" },
+        sort: { value: "popularity", order: "DESCENDING" } } }),
+    }).catch(() => fail(502, "Couldn't reach 7TV. Try again in a moment."));
+    if (!r.ok) fail(502, "Couldn't reach 7TV. Try again in a moment.");
+    const j = await r.json().catch(() => ({}));
+    if (j.errors && j.errors.length && !(j.data && j.data.emotes)) fail(502, "7TV couldn't search right now. Try again in a moment.");
+    const em = (j.data && j.data.emotes) || {};
+    const items = (em.items || []).map((e) => {
+      const files = ((e.host && e.host.files) || []).filter((f) => f.width);
+      const big = files.reduce((m, f) => (!m || f.width * f.height > m.width * m.height ? f : m), null) || { width: 1, height: 1 };
+      const base = ((e.host && e.host.url) || `//cdn.7tv.app/emote/${e.id}`).replace(/^\/\//, "https://");
+      return { id: e.id, name: e.name, animated: !!e.animated, owner: (e.owner && e.owner.display_name) || "",
+        width: big.width, height: big.height, pieces: pieceGrid(big.width, big.height).count, preview: `${base}/2x.webp` };
+    });
+    return { total: Number(em.count) || items.length, items };
+  });
+  // 7TV can only filter for animated emotes; "still only" is filtered here.
+  const items = anim === "static" ? data.items.filter((e) => !e.animated) : data.items;
+  return json({ total: data.total, page, per_page: limit, items }, 200, { "cache-control": "private, max-age=60" });
+}
+
+// ---------------------------------------------------------------- server settings (dashboard)
+
+async function guildChannels(env, gid) {
+  const r = await discord(env, "GET", `/guilds/${gid}/channels`, { bot: true });
+  if (r.status !== 200) throw discordError(r);
+  return r.data;
+}
+
+async function apiGetSettings(env, s, gid) {
+  const { guild } = await authorize(env, gid, s.user_id, CAN_SETTINGS);
+  const botId = env.DISCORD_CLIENT_ID;
+  const [settings, chans, botm] = await Promise.all([
+    getSettings(env, gid), guildChannels(env, gid), discord(env, "GET", `/guilds/${gid}/members/${botId}`, { bot: true }),
+  ]);
+  const byPos = (a, b) => (a.position ?? 0) - (b.position ?? 0);
+  const cats = new Map(chans.filter((c) => c.type === 4).map((c) => [c.id, c.name]));
+  const channels = chans.filter((c) => COMMAND_CHANNEL_TYPES.has(c.type)).sort(byPos).map((c) => ({
+    id: c.id, name: c.name, type: c.type, category: cats.get(c.parent_id) || "", can_log: TEXT_CHANNEL_TYPES.has(c.type),
+  }));
+  const roles = (guild.roles || []).filter((r) => r.id !== gid && !r.managed).sort((a, b) => (b.position ?? 0) - (a.position ?? 0))
+    .map((r) => ({ id: r.id, name: r.name, color: r.color || 0 }));
+  const bot = { in_server: botm.status === 200, view_audit_log: false, log_channel_ok: null };
+  if (botm.status === 200) {
+    const base = computePerms(guild, botm.data, botId).perms;
+    bot.view_audit_log = !!(base & (ADMIN | VIEW_AUDIT_LOG));
+    const lc = settings.log_channel && chans.find((c) => c.id === settings.log_channel);
+    if (lc) {
+      const p = channelPerms(base, lc, gid, botm.data.roles || [], botId);
+      const need = VIEW_CHANNEL | SEND_MESSAGES | EMBED_LINKS;
+      bot.log_channel_ok = (p & ADMIN) === ADMIN || (p & need) === need;
+    }
+  }
+  return json({ settings, channels, roles, bot, invite: inviteUrl(env, gid) });
+}
+
+async function apiPutSettings(req, env, s, gid) {
+  const { guild } = await authorize(env, gid, s.user_id, CAN_SETTINGS);
+  const body = await req.json().catch(() => fail(400, "Bad request."));
+  const clean = cleanSettings(body || {}, await guildChannels(env, gid), guild.roles || [], gid);
+  if (clean.error) fail(400, clean.error);
+  const before = await getSettings(env, gid);
+  await saveSettings(env, gid, clean, s.user_id, before);
+  return json({ ok: true, settings: await getSettings(env, gid) });
+}
+
+// ---------------------------------------------------------------- /emote zip, /sticker zip downloads
+
+// Metadata for the export page (one Discord call). The signed link is checked, and so is the person's
+// permission, live: losing "Manage Expressions" also stops a link that hasn't expired yet.
+async function apiExport(req, env) {
+  const v = await verifyExport(env, new URL(req.url).searchParams);
+  if (v.error) fail(403, v.error, { code: "bad_link" });
+  const { type, guild: gid, uid } = v.link;
+  await authorize(env, gid, uid, CAN_MANAGE);
+  const d = await guildDetails(env, gid);
+  const list = type === "emotes" ? d.emojis : d.stickers.map((x) => ({ id: x.id, name: x.name, format_type: x.format }));
+  return json({
+    guild: { id: d.id, name: d.name, file: safeFileName(d.name, "server") }, type, expires: Number(v.link.exp) * 1000,
+    items: exportFiles(type, list),
+  });
+}
+
+// Fallback for browsers that can't read Discord's CDN directly (CORS): streams one emote / sticker file.
+// Only Discord CDN emoji / sticker files, and only with a valid, unexpired link.
+async function apiExportFile(req, env) {
+  const url = new URL(req.url);
+  const v = await verifyExport(env, url.searchParams);
+  if (v.error) fail(403, v.error, { code: "bad_link" });
+  const target = proxyTarget(v.link.type, url.searchParams.get("f"));
+  if (!target) fail(400, "Bad file.");
+  const r = await fetch(target, { cf: { cacheTtl: 3600 } }).catch(() => null);
+  if (!r || !r.ok) fail(r && r.status === 404 ? 404 : 502, "Discord didn't send this file.");
+  return new Response(r.body, {
+    headers: { "content-type": r.headers.get("content-type") || "application/octet-stream", "cache-control": "private, max-age=300",
+      "x-content-type-options": "nosniff" },
+  });
 }
 
 // ---------------------------------------------------------------- pages
@@ -853,14 +1032,15 @@ function page(env, req, status = 200, error = "") {
       "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...SECURITY,
       "content-security-policy": "default-src 'self'; img-src 'self' https://cdn.discordapp.com https://media.discordapp.net "
         + "https://avatars.githubusercontent.com https://cdn.7tv.app data: blob:; "
-        + "style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        + "style-src 'self'; script-src 'self'; connect-src 'self' https://cdn.discordapp.com https://media.discordapp.net; "
+        + "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     },
   });
 }
 
 // ---------------------------------------------------------------- router
 
-async function route(req, env, ctx) {
+async function route(req, env, ctx, audit) {
   const url = new URL(req.url);
   const p = url.pathname.replace(/\/+$/, "") || "/";
   const M = req.method;
@@ -874,7 +1054,8 @@ async function route(req, env, ctx) {
     return json({ servers }, 200, { "cache-control": "max-age=30" });
   }
   if (M === "GET" && p === "/app.js") return new Response(CLIENT_JS, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "max-age=300", ...SECURITY } });
-  if (M === "GET" && (p === "/" || p === "/dashboard" || p.startsWith("/dashboard/") || p === "/privacy" || p === "/terms")) {
+  if (M === "GET" && p === "/jszip.js") return new Response(JSZIP_JS, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "max-age=86400", ...SECURITY } });
+  if (M === "GET" && (p === "/" || p === "/dashboard" || p.startsWith("/dashboard/") || p === "/privacy" || p === "/terms" || p === "/export")) {
     return page(env, req);
   }
   if (M === "POST" && p === "/interactions") return interactions(req, env, ctx);
@@ -888,8 +1069,12 @@ async function route(req, env, ctx) {
     return json({ client_id: env.DISCORD_CLIENT_ID, invite: inviteUrl(env), upload_limit_per_hour: UPLOADS_PER_HOUR });
   }
   if (!p.startsWith("/api/")) return page(env, req, 404, "This page doesn't exist.");
+  // Signed /emote zip and /sticker zip links work without logging in to the dashboard.
+  if (M === "GET" && p === "/api/export") return apiExport(req, env);
+  if (M === "GET" && p === "/api/export/file") return apiExportFile(req, env);
 
   const s = await requireSession(req, env);
+  if (p === "/api/7tv/search" && M === "GET") return apiSevenTvSearch(req, env);
   if (p === "/api/me" && M === "GET") {
     return json({ id: s.user_id, name: s.user_name, avatar: s.user_avatar, uploads_last_hour: await recentUploads(env, s.user_id) });
   }
@@ -902,11 +1087,13 @@ async function route(req, env, ctx) {
   if (rest === "" && M === "GET") {
     const { perms } = await authorize(env, gid, s.user_id, CAN_UPLOAD);   // checked first, once
     const d = await guildDetails(env, gid);
-    return json({ ...d, can_manage: !!(perms & CAN_MANAGE) });
+    return json({ ...d, can_manage: !!(perms & CAN_MANAGE), can_settings: !!(perms & CAN_SETTINGS) });
   }
-  if (rest === "/emojis" && M === "POST") return apiAddEmoji(req, env, s, gid);
-  if (rest === "/stickers" && M === "POST") return apiAddSticker(req, env, s, gid);
-  if (rest === "/7tv" && M === "POST") return apiAdd7tv(req, env, s, gid);
+  if (rest === "/emojis" && M === "POST") return apiAddEmoji(req, env, s, gid, audit);
+  if (rest === "/stickers" && M === "POST") return apiAddSticker(req, env, s, gid, audit);
+  if (rest === "/7tv" && M === "POST") return apiAdd7tv(req, env, s, gid, audit);
+  if (rest === "/settings" && M === "GET") return apiGetSettings(env, s, gid);
+  if (rest === "/settings" && M === "PUT") return apiPutSettings(req, env, s, gid);
   if (rest === "/history" && M === "GET") {
     await authorize(env, gid, s.user_id, CAN_UPLOAD);
     const rows = await env.DB.prepare(
@@ -920,6 +1107,12 @@ async function route(req, env, ctx) {
     await authorize(env, gid, s.user_id, CAN_MANAGE);
     const what = m[1];
     const reason = `${M === "DELETE" ? "Deleted" : "Renamed"} by ${s.user_name} (${s.user_id}) with Emotes Downloader`;
+    // For the change log: the name (and picture type) before the change. Only looked up when logging is on.
+    let before = null;
+    if (await audit.enabled(gid)) {
+      const b = await discord(env, "GET", `/guilds/${gid}/${what}/${m[2]}`, { bot: true });
+      if (b.status === 200) before = b.data;
+    }
     let r;
     if (M === "PATCH") {
       const body = await req.json().catch(() => fail(400, "Bad request."));
@@ -931,34 +1124,59 @@ async function route(req, env, ctx) {
       r = await discord(env, "DELETE", `/guilds/${gid}/${what}/${m[2]}`, { bot: true, reason });
     }
     if (r.status !== 200 && r.status !== 204) throw discordError(r);
+    const after = (M === "PATCH" && r.data) || {};
+    audit.add(gid, {
+      action: M === "DELETE" ? "Deleted" : "Edited / Renamed", type: what === "emojis" ? "Emote" : "Sticker", id: m[2],
+      name: M === "DELETE" ? ((before && before.name) || "unknown") : (after.name || (before && before.name)),
+      old_name: M === "PATCH" && before ? before.name : null,
+      animated: !!((before && before.animated) || after.animated), format: (before || after).format_type,
+      user: { id: s.user_id, name: s.user_name }, via: "Dashboard",
+    });
     return json({ ok: true });
   }
   fail(404, "Not found.");
 }
 
+async function cleanup(env) {
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM login_states WHERE created_at < ?").bind(t - 3600e3),
+    env.DB.prepare("DELETE FROM tickets WHERE created_at < ?").bind(t - 3600e3),
+    env.DB.prepare("DELETE FROM sessions WHERE last_seen < ?").bind(t - SESSION_DAYS * 864e5),
+    env.DB.prepare("DELETE FROM uploads WHERE created_at < ?").bind(t - 90 * 864e5),
+  ]);
+}
+
 export default {
   async fetch(req, env, ctx) {
+    const audit = new AuditQueue(env, discord);       // the bot's own emote/sticker changes, posted after the answer
     try {
-      return await route(req, env, ctx);
+      return await route(req, env, ctx, audit);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message, ...e.extra }, e.status);
       console.error(e && e.stack || e);
       return json({ error: "Something went wrong on our side. Please try again." }, 500);
+    } finally {
+      ctx.waitUntil(audit.flush());
     }
   },
 
+  // One cron, every minute ("* * * * *"), so the account uses a single Cron Trigger:
+  //   every minute   read the audit log of servers with a log channel (changes made by hand in Discord)
+  //   :00 and :30    the bot's bio with the server count (instead of the audit log, to stay under 50 subrequests)
+  //   03:17 UTC      clean up old logins, tickets and history
   async scheduled(event, env) {
-    if (event.cron !== "17 3 * * *") {           // every 30 minutes: the bio with the server count
+    const d = new Date(event.scheduledTime || Date.now());
+    const m = d.getUTCMinutes();
+    if (event.cron === "17 3 * * *" || (d.getUTCHours() === 3 && m === 17)) await cleanup(env);
+    if (event.cron === "*/30 * * * *" || (event.cron === "* * * * *" && m % 30 === 0)) {
       await updateBio(env);
       return;
     }
-    const t = now();
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM login_states WHERE created_at < ?").bind(t - 3600e3),
-      env.DB.prepare("DELETE FROM tickets WHERE created_at < ?").bind(t - 3600e3),
-      env.DB.prepare("DELETE FROM sessions WHERE last_seen < ?").bind(t - SESSION_DAYS * 864e5),
-      env.DB.prepare("DELETE FROM uploads WHERE created_at < ?").bind(t - 90 * 864e5),
-    ]);
+    if (event.cron === "* * * * *") {
+      const r = await pollAuditLogs(env, discord, env.DISCORD_CLIENT_ID);
+      if (r.polled) console.log(`audit logs: ${r.polled} servers, ${r.subrequests} requests`);
+    }
   },
 };
 

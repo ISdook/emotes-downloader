@@ -15,7 +15,8 @@ export function botBio(publicUrl, servers) {
   const url = String(publicUrl || "").replace(/\/$/, "");
   const lines = [
     "Add 7TV emotes to your Discord server.",
-    "• /emote add with a 7TV link (wide emotes are cut into pieces)",
+    "• /emote add with a 7TV link (cut:True cuts wide emotes into pieces)",
+    "• /emote zip and /sticker zip: download them all",
     `• Dashboard: ${url}/dashboard`,
     `• Windows app: ${GITHUB}`,
     "",

@@ -111,6 +111,7 @@
     if (CFG.error) { show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: CFG.error }),
       el("a", { href: "/", class: "btn ghost" }, "Back to the start"))); CFG.error = ""; return; }
     if (p === "/privacy") return legal("privacy");
+    if (p === "/export") return exporter();
     if (p === "/terms") return legal("terms");
     if (p === "/dashboard") return ME ? dashboard() : landing(true);
     var m = /^\/dashboard\/(\d{15,21})$/.exec(p);
@@ -222,7 +223,7 @@
               addLine(true, "Added " + names[0] + (r.note ? ". " + r.note : ""));
             }
             if (r.error) addLine(false, "Only " + names.length + " of " + r.pieces + " pieces were added: " + r.error);
-            link.value = ""; nameIn.value = ""; reload();
+            link.value = ""; nameIn.value = ""; reload(state.tab === "browse" || state.tab === "settings");
           })
           .catch(function (e) { addLine(false, e.message); })
           .then(function () { addBtn.disabled = false; addBtn.textContent = "Add emote"; });
@@ -263,12 +264,16 @@
         tabs.appendChild(mkTab("emojis", "Emojis (" + g.emojis.length + ")"));
         tabs.appendChild(mkTab("stickers", "Stickers (" + g.stickers.length + ")"));
         tabs.appendChild(mkTab("history", "History"));
+        tabs.appendChild(mkTab("browse", "Browse 7TV"));
+        if (g.can_settings) tabs.appendChild(mkTab("settings", "Settings"));
         tabs.appendChild(el("span", { class: "grow" }));
-        if (state.tab !== "history") tabs.appendChild(search);
+        if (state.tab === "emojis" || state.tab === "stickers") tabs.appendChild(search);
       };
       var draw = function () {
         clear(listBox);
-        listBox.className = state.tab === "history" ? "" : "grid";
+        listBox.className = state.tab === "emojis" || state.tab === "stickers" ? "grid" : "";
+        if (state.tab === "browse") { browser(listBox, gid, function () { reload(true); }); return; }
+        if (state.tab === "settings") { settingsView(listBox, gid); return; }
         if (state.tab === "history") {
           listBox.appendChild(el("p", { class: "muted", text: "Loading…" }));
           api("GET", "/api/guilds/" + gid + "/history").then(function (h) {
@@ -321,8 +326,12 @@
         bars.appendChild(bar("Animated emojis", g.animated, g.limit));
         bars.appendChild(bar("Stickers", g.stickers.length, g.sticker_limit));
       };
-      var reload = function () {
-        api("GET", "/api/guilds/" + gid).then(function (n) { g = n; drawBars(); drawTabs(); draw(); }).catch(function () {});
+      // quiet = only the counters (keeps the 7TV browser / settings as they are)
+      var reload = function (quiet) {
+        api("GET", "/api/guilds/" + gid).then(function (n) {
+          g = n; drawBars(); drawTabs();
+          if (!quiet || state.tab === "emojis" || state.tab === "stickers") draw();
+        }).catch(function () {});
       };
       drawBars(); drawTabs(); draw();
       show(
@@ -340,6 +349,306 @@
     });
   }
 
+  // ------------------------------------------------------------ 7TV browser (inside a server)
+  // Search / sort / filter 7TV, page through the results and add one with Add to server (auto name or your
+  // own name, and cut a wide emote into pieces). Adding goes through /api/guilds/<id>/7tv, which checks the
+  // same server permissions as everything else.
+  var BROWSE = { q: "", sort: "trending", anim: "all", page: 1 };
+  function cleanName(n) {
+    n = String(n || "").replace(/[^A-Za-z0-9_]/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "");
+    if (!n) n = "emote";
+    if (n.length < 2) n += "_";
+    return n.slice(0, 32);
+  }
+  function pieceNamesJs(name, count) {
+    if (count <= 1) return [name];
+    var base = name.slice(0, 32 - String(count).length) || "emote";
+    var out = [];
+    for (var i = 1; i <= count; i++) out.push(base + i);
+    return out;
+  }
+
+  function browser(box, gid, added) {
+    var q = el("input", { type: "search", placeholder: "Search 7TV, e.g. KEKW, catJAM, OdaMeeting…", value: BROWSE.q });
+    var sortSel = el("select", { "aria-label": "Sort" },
+      el("option", { value: "trending" }, "Trending"), el("option", { value: "top" }, "Popular"), el("option", { value: "new" }, "New"));
+    var animSel = el("select", { "aria-label": "Type" },
+      el("option", { value: "all" }, "All emotes"), el("option", { value: "animated" }, "Animated"), el("option", { value: "static" }, "Still"));
+    sortSel.value = BROWSE.sort; animSel.value = BROWSE.anim;
+    var grid = el("div", { class: "grid tv" });
+    var pager = el("div", { class: "pager" });
+    var status = el("p", { class: "muted small-text" });
+    var seq = 0;                       // only the newest search may draw (answers can arrive out of order)
+    var go = function (page) {
+      BROWSE.q = q.value.trim(); BROWSE.sort = sortSel.value; BROWSE.anim = animSel.value; BROWSE.page = page || 1;
+      var mine = ++seq;
+      clear(grid); clear(pager);
+      grid.appendChild(el("div", { class: "empty", text: "Loading 7TV…" }));
+      var qs = "?q=" + encodeURIComponent(BROWSE.q) + "&sort=" + BROWSE.sort + "&anim=" + BROWSE.anim + "&page=" + BROWSE.page;
+      api("GET", "/api/7tv/search" + qs).then(function (d) {
+        if (mine !== seq) return;
+        clear(grid);
+        var pages = Math.max(1, Math.min(100, Math.ceil(d.total / d.per_page)));
+        var sorted = BROWSE.q && BROWSE.sort === "trending" ? " (sorted by popularity)" : "";
+        // 7TV can't search for still emotes only: they're picked out of each page, so the total and the page
+        // count are for all emotes, and a page can have fewer than usual.
+        status.textContent = BROWSE.anim === "static"
+          ? "Still emotes only" + sorted + ". 7TV can't filter these, so some pages have fewer emotes."
+          : d.total.toLocaleString("en-US") + " emotes" + sorted;
+        if (!d.items.length) grid.appendChild(el("div", { class: "empty", text: "No emotes found on this page." }));
+        d.items.forEach(function (e) {
+          var badges = el("div", { class: "badges" });
+          if (e.animated) badges.appendChild(el("span", { class: "badge", text: "GIF" }));
+          if (e.pieces > 1) badges.appendChild(el("span", { class: "badge wide", text: e.pieces + " pieces" }));
+          grid.appendChild(el("div", { class: "emo tvcard", title: e.name + (e.owner ? " by " + e.owner : "") },
+            badges,
+            el("img", { src: e.preview, alt: e.name, loading: "lazy" }),
+            el("div", { class: "n", text: e.name }),
+            el("div", { class: "o", text: e.owner ? "by " + e.owner : "" }),
+            el("button", { class: "btn small", onclick: function () { addDialog(gid, e, added); } }, "Add to server")));
+        });
+        var prev = el("button", { class: "btn ghost small", onclick: function () { go(BROWSE.page - 1); } }, "← Previous");
+        var next = el("button", { class: "btn ghost small", onclick: function () { go(BROWSE.page + 1); } }, "Next →");
+        prev.disabled = BROWSE.page <= 1; next.disabled = BROWSE.page >= pages;
+        pager.appendChild(prev);
+        pager.appendChild(el("span", { class: "muted", text: "Page " + BROWSE.page + " of " + pages }));
+        pager.appendChild(next);
+      }).catch(function (e) {
+        if (mine !== seq) return;
+        clear(grid); grid.appendChild(el("div", { class: "empty bad", text: e.message }));
+      });
+    };
+    q.addEventListener("keydown", function (e) { if (e.key === "Enter") go(1); });
+    sortSel.addEventListener("change", function () { go(1); });
+    animSel.addEventListener("change", function () { go(1); });
+    box.appendChild(el("div", { class: "card tvbar" }, q, sortSel, animSel,
+      el("button", { class: "btn", onclick: function () { go(1); } }, "Search"),
+      el("a", { class: "btn ghost", href: "https://7tv.app/emotes", target: "_blank", rel: "noopener" }, "7tv.app ↗")));
+    box.appendChild(status);
+    box.appendChild(grid);
+    box.appendChild(pager);
+    go(BROWSE.page);
+  }
+
+  // Add to server: auto name (7TV's, cleaned for Discord) or your own, and Cut for wide emotes.
+  function addDialog(gid, e, added) {
+    var auto = cleanName(e.name);
+    var dlg = el("dialog", { class: "dlg" });
+    var nameIn = el("input", { type: "text", maxlength: "32", placeholder: auto });
+    var cut = el("input", { type: "checkbox", checked: e.pieces > 1 });
+    var namesLine = el("div", { class: "faint small-text" });
+    var result = el("div", { class: "result" });
+    var showNames = function () {
+      var base = nameIn.value.trim() ? cleanName(nameIn.value) : auto;
+      var n = cut.checked && e.pieces > 1 ? e.pieces : 1;
+      namesLine.textContent = "Will be added as " + pieceNamesJs(base, n).map(function (x) { return ":" + x + ":"; }).join(" ");
+    };
+    nameIn.addEventListener("input", showNames);
+    cut.addEventListener("change", showNames);
+    var addBtn = el("button", { class: "btn", onclick: function () {
+      addBtn.disabled = true; addBtn.textContent = "Adding…";
+      api("POST", "/api/guilds/" + gid + "/7tv", { link: e.id, name: nameIn.value.trim() || undefined, cut: e.pieces > 1 && cut.checked })
+        .then(function (r) {
+          var names = (r.emojis || [r.emoji]).map(function (x) { return ":" + x.name + ":"; });
+          result.appendChild(el("div", { class: "good", text: "✓ Added " + names.join(" ") + (r.pieces > 1 ? ". Type them together to show the whole emote." : "") }));
+          if (r.error) result.appendChild(el("div", { class: "bad", text: "✗ Only " + names.length + " of " + r.pieces + " pieces were added: " + r.error }));
+          if (r.note && r.pieces === 1) result.appendChild(el("div", { class: "muted", text: r.note }));
+          addBtn.textContent = "Added"; added && added();
+        })
+        .catch(function (err) { result.appendChild(el("div", { class: "bad", text: "✗ " + err.message })); addBtn.disabled = false; addBtn.textContent = "Try again"; });
+    } }, "Add to server");
+    dlg.appendChild(el("div", { class: "dlg-head" },
+      el("img", { src: e.preview, alt: "" }),
+      el("div", null, el("h3", { text: e.name }), el("div", { class: "muted small-text",
+        text: e.width + "×" + e.height + (e.animated ? " · animated" : " · still") + (e.owner ? " · by " + e.owner : "") }))));
+    dlg.appendChild(el("label", { class: "lbl", text: "Name (empty = " + auto + ")" }));
+    dlg.appendChild(nameIn);
+    if (e.pieces > 1) {
+      dlg.appendChild(el("label", { class: "check" }, cut, " Cut into " + e.pieces + " pieces (wide emote, one emoji slot each)"));
+    }
+    dlg.appendChild(namesLine);
+    dlg.appendChild(result);
+    dlg.appendChild(el("div", { class: "row end" },
+      el("button", { class: "btn ghost", onclick: function () { dlg.close(); } }, "Close"), addBtn));
+    dlg.addEventListener("close", function () { dlg.remove(); });
+    document.body.appendChild(dlg);
+    showNames();
+    dlg.showModal();
+    nameIn.focus();
+  }
+
+  // ------------------------------------------------------------ server settings (Manage Server / admins)
+  function settingsView(box, gid) {
+    box.appendChild(el("p", { class: "muted", text: "Loading settings…" }));
+    api("GET", "/api/guilds/" + gid + "/settings").then(function (d) {
+      clear(box);
+      var s = d.settings;
+      var picked = { ch: new Set(s.allowed_channels), roles: new Set(s.allowed_roles) };
+      var checklist = function (items, set, label, empty) {
+        var filter = el("input", { type: "search", placeholder: "Filter…" });
+        var list = el("div", { class: "checklist" });
+        var count = el("span", { class: "faint small-text" });
+        var upd = function () { count.textContent = set.size ? set.size + " picked" : empty; };
+        items.forEach(function (it) {
+          var cb = el("input", { type: "checkbox", checked: set.has(it.id) });
+          cb.addEventListener("change", function () { if (cb.checked) set.add(it.id); else set.delete(it.id); upd(); });
+          var row = el("label", { class: "ci" }, cb, label(it));
+          row.dataset.name = (it.name + " " + (it.category || "")).toLowerCase();
+          list.appendChild(row);
+        });
+        filter.addEventListener("input", function () {
+          var f = filter.value.toLowerCase();
+          Array.prototype.forEach.call(list.children, function (r) { r.hidden = f && r.dataset.name.indexOf(f) < 0; });
+        });
+        upd();
+        return el("div", null, el("div", { class: "row between" }, filter, count), list);
+      };
+      var chanLabel = function (c) {
+        var icon = c.type === 2 ? "🔊 " : c.type === 15 ? "💬 " : c.type === 5 ? "📢 " : "# ";
+        return el("span", null, icon + c.name, c.category ? el("span", { class: "faint", text: "  · " + c.category }) : null);
+      };
+      var roleLabel = function (r) {
+        var dot = el("span", { class: "rdot" });
+        if (r.color) dot.style.background = "#" + r.color.toString(16).padStart(6, "0");
+        return el("span", null, dot, r.name);
+      };
+      var logSel = el("select", null, el("option", { value: "" }, "— No log channel —"));
+      d.channels.filter(function (c) { return c.can_log; }).forEach(function (c) {
+        logSel.appendChild(el("option", { value: c.id }, "# " + c.name + (c.category ? "  · " + c.category : "")));
+      });
+      logSel.value = s.log_channel || "";
+      var logOn = el("input", { type: "checkbox", checked: s.log_enabled });
+      var warns = el("div");
+      var b = d.bot || {};
+      if (!b.in_server) warns.appendChild(el("p", { class: "bad", text: "The bot isn't in this server anymore." }));
+      if (b.in_server && !b.view_audit_log) {
+        warns.appendChild(el("p", { class: "warn" }, "The bot doesn't have “View Audit Log”, so changes made by hand in Discord can't be logged. ",
+          el("a", { href: d.invite, target: "_blank", rel: "noopener" }, "Invite the bot again"), " to give it the new permissions."));
+      }
+      if (b.log_channel_ok === false) warns.appendChild(el("p", { class: "warn", text: "The bot can't post in the log channel. Give it View Channel, Send Messages and Embed Links there." }));
+      if (s.log_error) warns.appendChild(el("p", { class: "bad", text: "Last problem: " + s.log_error }));
+      var save = el("button", { class: "btn", onclick: function () {
+        save.disabled = true; save.textContent = "Saving…";
+        api("PUT", "/api/guilds/" + gid + "/settings", {
+          allowed_channels: Array.from(picked.ch), allowed_roles: Array.from(picked.roles),
+          log_channel: logSel.value || null, log_enabled: logOn.checked && !!logSel.value,
+        }).then(function () { toast("Settings saved. They apply right away."); clear(box); settingsView(box, gid); })
+          .catch(function (e) { toast(e.message, true); save.disabled = false; save.textContent = "Save settings"; });
+      } }, "Save settings");
+      box.appendChild(el("div", { class: "settings" },
+        el("div", { class: "card" },
+          el("h3", { text: "Allowed channels" }),
+          el("p", { text: "Bot commands (/emote, /sticker) only work in these channels and their threads. Pick none to allow every channel." }),
+          checklist(d.channels, picked.ch, chanLabel, "Every channel")),
+        el("div", { class: "card" },
+          el("h3", { text: "Allowed roles" }),
+          el("p", { text: "Only members with at least one of these roles can use bot commands. Pick none to let everyone with the normal permissions use them. Administrators always can, and /emote zip and /sticker zip always need Administrator or Manage Expressions." }),
+          checklist(d.roles, picked.roles, roleLabel, "Everyone")),
+        el("div", { class: "card wide" },
+          el("h3", { text: "Emote & sticker log" }),
+          el("p", { text: "Posts a message in this channel when an emote or sticker is added, deleted or renamed, with who did it and when. Changes made in Discord itself show up within about a minute." }),
+          el("div", { class: "row" }, logSel, el("label", { class: "check" }, logOn, " Turn on the log")),
+          el("p", { class: "notice", text: "The bot needs “View Audit Log” in the server, and “Send Messages” and “Embed Links” in the log channel." }),
+          warns)));
+      box.appendChild(el("div", { class: "row end" }, save));
+    }).catch(function (e) { clear(box); box.appendChild(el("p", { class: "bad", text: e.message })); });
+  }
+
+  // ------------------------------------------------------------ /export: ZIP of every emote or sticker
+  // The link comes from /emote zip or /sticker zip (signed, 15 minutes). The Worker only sends the list
+  // (one Discord call); this page downloads the files and makes the ZIP right here, so big servers are fine.
+  function loadScript(src) {
+    return new Promise(function (ok, bad) {
+      if (window.JSZip) return ok();
+      var s = document.createElement("script");
+      s.src = src; s.onload = ok; s.onerror = function () { bad(new Error("Couldn't load the ZIP maker. Reload the page.")); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function exporter() {
+    var qs = location.search.slice(1);
+    var title = el("h1", { text: "Preparing your download…" });
+    var sub = el("p", { class: "muted" });
+    var fill = el("div", { class: "fill" }); fill.style.width = "0%";
+    var bar = el("div", { class: "bar card" }, el("div", { class: "track" }, fill));
+    var log = el("div", { class: "result" });
+    var again = el("button", { class: "btn", hidden: true }, "Download again");
+    show(el("div", { class: "exporter" }, title, sub, bar, again, log));
+    var blob = null, fileName = "";
+    var save = function () {
+      var a = el("a", { href: URL.createObjectURL(blob), download: fileName });
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+    };
+    again.addEventListener("click", save);
+    fetch("/api/export?" + qs, { credentials: "same-origin" }).then(function (r) {
+      return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || "This link doesn't work."); return d; });
+    }).then(function (d) {
+      var what = d.type === "emotes" ? "emotes" : "stickers";
+      title.textContent = d.guild.name;
+      if (!d.items.length) { sub.textContent = "This server has no " + what + "."; bar.hidden = true; return; }
+      sub.textContent = "Downloading " + d.items.length + " " + what + "…";
+      return loadScript("/jszip.js").then(function () {
+        var zip = new window.JSZip();
+        var used = {};
+        var unique = function (name, ext) {          // KEKW.png, KEKW_2.png, … (Windows ignores case)
+          var base = (String(name || "").replace(/[\u0000-\u001f<>:"\/\\|?*]+/g, "_").replace(/^[ .]+|[ .]+$/g, "").slice(0, 80)) || "item";
+          var n = base, k = 2;
+          while (used[(n + "." + ext).toLowerCase()]) n = base + "_" + k++;
+          used[(n + "." + ext).toLowerCase()] = true;
+          return n + "." + ext;
+        };
+        var names = d.items.map(function (it) { return unique(it.name, it.ext); });
+        var direct = true, done = 0, failed = [], i = 0;
+        var get = function (it) {
+          var viaProxy = function () {
+            return fetch("/api/export/file?" + qs + "&f=" + encodeURIComponent(it.file)).then(function (r) {
+              if (!r.ok) throw new Error("HTTP " + r.status);
+              return r.blob();
+            });
+          };
+          if (!direct) return viaProxy();
+          return fetch(it.url, { mode: "cors", credentials: "omit" }).then(function (r) {
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.blob();
+          }).catch(function () { direct = false; return viaProxy(); });   // CORS blocked: use our small proxy
+        };
+        var worker = function () {
+          if (i >= d.items.length) return Promise.resolve();
+          var k = i++;
+          return get(d.items[k]).then(function (b) { zip.file(names[k], b); })
+            .catch(function () { failed.push(names[k]); })
+            .then(function () {
+              done++;
+              fill.style.width = Math.round(done * 90 / d.items.length) + "%";
+              sub.textContent = "Downloaded " + done + " of " + d.items.length + " " + what + "…";
+              return worker();
+            });
+        };
+        var workers = [];
+        for (var w = 0; w < Math.min(6, d.items.length); w++) workers.push(worker());   // 6 at a time
+        return Promise.all(workers).then(function () {
+          sub.textContent = "Making the ZIP…";
+          return zip.generateAsync({ type: "blob", compression: "STORE" }, function (m) {
+            fill.style.width = (90 + Math.round(m.percent / 10)) + "%";
+          });
+        }).then(function (b) {
+          blob = b; fileName = d.guild.file + "-" + what + ".zip";
+          fill.style.width = "100%";
+          var ok = d.items.length - failed.length;
+          sub.textContent = "Done: " + ok + " " + what + " in " + fileName + " (" + Math.max(1, Math.round(b.size / 1024)).toLocaleString("en-US") + " KB).";
+          if (failed.length) log.appendChild(el("div", { class: "bad", text: "Couldn't download " + failed.length + ": " + failed.slice(0, 20).join(", ") + (failed.length > 20 ? " …" : "") }));
+          again.hidden = false;
+          save();
+        });
+      });
+    }).catch(function (e) {
+      title.textContent = "Download link problem";
+      sub.textContent = e.message; sub.className = "bad"; bar.hidden = true;
+    });
+  }
+
   // ------------------------------------------------------------ privacy / terms
   function legal(which) {
     var P = function (t) { return el("p", { text: t }); };
@@ -349,6 +658,8 @@
         H("What we store"),
         P("When you log in with Discord we store your Discord user ID, name and avatar, and your Discord login tokens (encrypted). We use them only to show you your own servers and to check your permissions."),
         P("When you add, rename or delete an emoji or sticker with Emotes Downloader we keep a log (server ID, your user ID and name, the emoji name, when, and whether it worked) for 90 days, so server staff can see who added what."),
+        P("Server settings made on the dashboard (allowed channels and roles, the log channel) are stored with the server ID until the bot is removed. If a server turns on the emote & sticker log, the bot reads that server's audit log for emoji and sticker changes and posts them in the chosen channel."),
+        P("Download links from /emote zip and /sticker zip expire after 15 minutes. The ZIP is made in your browser; the files aren't stored by us."),
         H("What we don't do"),
         P("We don't read messages, we don't sell or share your data, and we don't use cookies for tracking. The only cookie is your login."),
         H("Deleting your data"),

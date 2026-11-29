@@ -25,14 +25,16 @@ migrations_dir = "migrations"
 [images]
 binding = "IMAGES"
 
-# 03:17 every day: clean up old logins and tickets. Every 30 minutes: the bot's bio with the server count.
+# One cron, every minute (Workers Free: 1 minute is the shortest). index.js → scheduled() decides what runs:
+#   every minute: read the audit log of servers with a log channel (emote/sticker changes made in Discord)
+#   :00 and :30: the bot's bio with the server count · 03:17 UTC: clean up old logins, tickets and history
 [triggers]
-crons = ["17 3 * * *", "*/30 * * * *"]
+crons = ["* * * * *"]
 
 # The dashboard's page, styles and browser script are bundled as text.
 [[rules]]
 type = "Text"
-globs = ["**/*.html", "**/*.css", "**/*.client.js"]
+globs = ["**/*.html", "**/*.css", "**/*.client.js", "**/vendor/*.js"]
 fallthrough = false
 
 [[rules]]

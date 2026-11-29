@@ -15,7 +15,7 @@ Users are mostly Arabic speakers on Windows 10/11. Expect Arabic letters in path
 
 ## Layout
 
-Everything is in one file, **`emotes_downloader.py`** (~5,700 lines). The sections, top to bottom:
+Everything is in one file, **`emotes_downloader.py`** (~6,700 lines). The sections, top to bottom:
 
 | Section (search for the comment) | What's in it |
 |---|---|
@@ -27,7 +27,7 @@ Everything is in one file, **`emotes_downloader.py`** (~5,700 lines). The sectio
 | `# Error log` | `log_error`, `scrub`, `install_error_hooks` (sys/threading excepthook + faulthandler `session-<pid>.txt`), `close_error_log`, crash detection on next start |
 | `# Settings` | `DEFAULTS`, `load_config`/`save_config`, save-location presets |
 | `# Icons` | `draw_icon`: every icon is drawn with Pillow (no icon files) |
-| `# GUI` → `run_gui()` | `FastList` (canvas-based Files list), `SendList` (emotes in the Send to Discord panel) and `class App`. App sections are marked `# ================= name =================` |
+| `# GUI` → `run_gui()` | helpers (`scoped_global_binds`, `clipboard_seq`, `showing`), `FastList` (canvas-based Files list), `SendList` (emotes in the Send to Discord panel) and `class App`. App sections are marked `# ================= name =================` |
 | `# Command line` | `run_cli`, and `__main__` (handles `--finish-update`, `--update`, `--tray`) |
 
 Other files:
@@ -38,7 +38,8 @@ Other files:
 - `tools/release_notes.py` – prints `__version__` or a CHANGELOG section. Used by the workflow.
 - `run.bat`, `build_exe.bat`, `requirements.txt` – for running from source and building locally on Windows.
 - `assets/` – `icon.png`, `icon.ico`, `tray.png`.
-- `backend/` – the Cloudflare Worker at https://emotes-downloader.isdook.workers.dev (public bot, "Log in with Discord", dashboard website, `/emote` command). `src/index.js` (API, login, permission checks), `src/web/` (dashboard page, CSS, browser JS bundled as text), `migrations/` (D1 SQL), `scripts/setup-discord.mjs` (registers commands, interactions URL, bot name/picture). Deployed by `.github/workflows/backend.yml` on every push that touches `backend/`. Cloudflare account `386862aca310d121c9694051718d8a85`, Discord app `1575959367180881950`. Secrets live only in GitHub repo secrets (`CLOUDFLARE_API_TOKEN`, `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_SECRET`) and the Worker; never in code.
+- `backend/` – the Cloudflare Worker at https://emotes-downloader.isdook.workers.dev (public bot, "Log in with Discord", dashboard website, `/emote` and `/sticker` commands). `src/index.js` (API, login, permission checks, interactions, cron), `src/audit.js` (emote/sticker change log + audit-log cron), `src/guildcfg.js` (per-server settings, command restrictions, signed export links), `src/pieces.js` (cutting with Cloudflare Images), `src/web/` (dashboard page, CSS, browser JS and `vendor/jszip.min.js`, bundled as text), `migrations/` (D1 SQL), `scripts/setup-discord.mjs` (registers commands, interactions URL, bot name/picture), `test/` (fake Discord + 7TV and `run.mjs`, see Testing).
+- `tests/gui_smoke.py` – headless GUI smoke test (Settings, reset, tabs, tray panel, leaked handlers). Deployed by `.github/workflows/backend.yml` on every push that touches `backend/`. Cloudflare account `386862aca310d121c9694051718d8a85`, Discord app `1575959367180881950`. Secrets live only in GitHub repo secrets (`CLOUDFLARE_API_TOKEN`, `DISCORD_BOT_TOKEN`, `DISCORD_CLIENT_SECRET`) and the Worker; never in code.
 
 Dependencies: Python 3.12, Pillow, customtkinter, pystray, tkinterdnd2. PyInstaller only for builds.
 
@@ -73,6 +74,15 @@ The owner (ISdook) has given standing permission to publish releases without ask
 - **Memory with big batches.** Free `frames`/`raw` after saving or converting items that aren't on screen. The Emotes tab keeps 40 decoded files (LRU in `_remember_loaded`).
 - **Late binding in lambdas inside loops.** Bind loop variables as defaults (`lambda lbl=lbl: ...`).
 - **Narrow side panels.** Settings rows and the options columns (Emotes 320 px, Converter 330 px) have fixed widths. After adding a control, take a screenshot and check that nothing at the bottom is cut off.
+- **Never redraw a preview on every `<Configure>`.** Tab switches, restoring the window and each step of a resize send `<Configure>`; re-making a big animated preview there froze the app for ~0.5–1 s each time. Use `_on_canvas_size` (redraws only when the size really changed, debounced). The Emotes preview is composed on a background thread (`_preview_pool`), first frame right away; PhotoImages are only made on the UI thread, in small chunks.
+- **Animations must pause when they can't be seen.** Every `after()` animation loop checks `showing(widget)` (other tab, minimized, tray) and waits 250 ms instead of swapping frames.
+- **CustomTkinter leaks app-wide handlers.** `CTkScrollableFrame` (and `CTkToplevel` in CTk 6) call `bind_all` and never unbind, so every window opened made every click and scroll slower and kept closed windows in memory. `run_gui` wraps both classes with `scoped_global_binds` to remove them on destroy. Don't call `bind_all` yourself.
+- **Never set `WS_EX_COMPOSITED` on a Tk window.** A v1.14 "Smooth drawing" option did this to stop flicker. Afterwards every new `CTkToplevel` (Settings, Log, dialogs) hung forever inside CustomTkinter's `update()` on Windows. The xvfb smoke test can't catch Win32-only bugs like this, so run `tests/gui_smoke.py` on Windows too when you touch native window styles.
+- **Don't poll the clipboard on the UI thread.** Windows makes the copying app render its data, which can block for a long time. `_watch_clipboard` reads only when `GetClipboardSequenceNumber` changes, and not at all when the option is off.
+- **Dialogs from a window with a grab need a parent.** `filedialog` without `parent=` opens behind a grabbed window (Settings), which then looks frozen. Pass `parent=` and release the grab while it's open.
+- **Late callbacks into closed windows.** Login, logout and update checks finish after the user may have closed Settings. Settings is built once and hidden (`withdraw`), pages are cached frames, and `rebuild(page)` checks the window still exists. Each page is built inside an error boundary.
+- **`self.discord.d` is the same dict as `self.cfg["discord_public"]`.** Never replace or clear `cfg` without keeping that dict (Reset all settings used to lose the login).
+- **Settings file values can be anything.** `load_config` runs `_clean_config`, which puts back defaults for wrong types / out-of-range values. Add new keys to `DEFAULTS` so they're checked too.
 
 ## Discord feature rules (from the owner)
 
@@ -84,11 +94,16 @@ Public bot / backend rules (non-negotiable):
 - Every server action re-checks live, with the bot, that the user is in that server and has the permission (`authorize()`); 403 otherwise. Never trust a guild_id alone.
 - Logout deletes the session, revokes the Discord token and clears cached lists. Session tokens are stored only hashed; Discord tokens only AES-GCM encrypted.
 - Desktop login: `/auth/app?state&challenge` → Discord → `/auth/callback` → one-time ticket to `http://127.0.0.1:53682/callback` → `/auth/redeem` with the verifier.
-- Test the backend with `wrangler dev` against a fake Discord (see `tests/backend` in earlier sessions: `fake.mjs`, `run.mjs`).
+- Test the backend with `cd backend && npm install && node test/run.mjs`: it runs `wrangler dev` against a fake Discord + 7TV (`test/fake.mjs`) and checks commands, permissions, settings, the change log and cron, export links and the 7TV browser API (all should PASS). Set `LANG=C.UTF-8` if a headless browser is used for the dashboard, or Chrome names non-ASCII downloads "download".
 
 Bot rules:
 - The bot is named **Emotes Downloader** and uses the app icon. `backend/scripts/setup-discord.mjs` sets the name, picture and bio after every deploy. The picture is uploaded only when the name changes, or when you run the Backend workflow by hand with **force_picture** (Discord limits picture changes). `backend/src/web/icon.png` must be a copy of `assets/icon.png`.
 - The bio (`src/profile.js`, ≤ 400 characters) has the GitHub link, "Made by ISdook" and the server count. A cron every 30 minutes updates the count. `/api/stats` gives only the number, never the server list.
+- **Cloudflare Workers Free only**: HTTP interactions (no Gateway / WebSocket, no "Watching X servers" presence), 10 ms CPU, 50 subrequests per run, one cron trigger `* * * * *` (`scheduled()` decides: audit-log poll every minute, bio at :00/:30, cleanup 03:17 UTC). No heavy work on the Worker: ZIPs are made in the browser.
+- `/emote add`: `name` optional (7TV name, cleaned to `[A-Za-z0-9_]{2,32}`, fallback `emote`), `cut` defaults to **false**; pieces are `<name>1…<name>N` with the name shortened to fit 32. The dashboard keeps cutting on by default (checkbox).
+- `/emote zip` and `/sticker zip`: Administrator or Manage Expressions, checked on every use (interaction `member.permissions`) and again live when the export page asks for the list. The answer is ephemeral with a link button to `/export?type&guild&uid&exp&sig` (HMAC-SHA256, key derived from the client secret, 15 minutes). The page downloads files from Discord's CDN (falls back to `/api/export/file`, a proxy that only serves Discord emoji/sticker files for a valid link) and builds the ZIP with JSZip. `/sticker` has `default_member_permissions` = Manage Expressions; `/emote` can't (Discord applies it to the whole command, and `/emote add` is for Create Expressions too).
+- Per-server **Settings** (dashboard, Administrator or Manage Server, table `guild_settings`): Allowed Channels (everyone, threads count via their parent), Allowed Roles (Administrators bypass), log channel. Every command checks them first and answers blocked users ephemerally. Allowed Roles never loosen the zip check.
+- **Change log**: changes made through the bot are logged right away with the real user (`AuditQueue`, flushed after the response); the cron reads `/guilds/{id}/audit-logs` for servers with a log channel (oldest-polled first, ≤ 40 subrequests per run), skips entries made by the bot itself, and remembers `last_audit_id`. Turning the log on starts from "now". Posting problems are stored in `log_error` and shown on the dashboard. The invite asks for View Audit Log, View Channel, Send Messages, Embed Links (`BOT_PERMS`, and `PERM_BOT` in the app).
 - Wide 7TV emotes are cut into pieces (`src/pieces.js`, same rule as `auto_grid`, max 8) by the **Cloudflare Images binding** (`env.IMAGES`), because the Worker has only 10 ms of CPU on the free plan. `wrangler dev` can't make GIFs ("not supported in local mode"), so locally it falls back to one piece with a note. Test the real cut after deploying. Free plan: 5,000 different transformations a month; when it fails the emote is added in one piece.
 - Show results line by line: green for success, red with the reason for failure.
 - **Send to Discord** sends all ticked Files (`_checked()`), or the current one if none are ticked. Panel items are dicts (`name`, `ext`, `path` or `data`, `kb`, `status`, `msg`); files are read only when sent. One failure never stops the batch; full slots are skipped locally; long 429s are waited out with a countdown and **Stop**; Send again retries only items not added.
@@ -102,7 +117,9 @@ Bot rules:
 - The sandbox can't reach 7TV, Discord or most websites. Fake them:
   - Monkeypatch `ed.http_get` or `ed.search_emotes` with local files.
   - For Discord, use a small fake REST server and set `ed.DISCORD_API` to it.
+- `xvfb-run -a -s "-screen 0 1400x900x24" python3.12 tests/gui_smoke.py` checks Settings (open/close many times, every page, reset), tab switching, the tray panel and leaked handlers. Pass a broken settings JSON as the argument to test bad persisted state.
 - Run `python3.12 -m pyflakes emotes_downloader.py` before committing (ignore the `_tkinter_finder` warning).
+- `customtkinter` isn't pinned, so builds get the newest version (6.x at the time of v1.14). Test with the version the release workflow installs.
 - When a change affects layout, take a screenshot and look at it.
 
 ## Error log
