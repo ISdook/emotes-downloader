@@ -134,8 +134,10 @@
         el("p", { class: "count", id: "count", hidden: true })),
       el("section", { class: "features" },
         feat("Only your servers", "You only see servers where you can add emojis. Nobody else sees yours."),
-        feat("Add from 7TV", "Paste a 7TV emote link, or type /emote add in Discord. Wide emotes are cut into pieces like :KEKW1: :KEKW2:."),
+        feat("Browse 7TV", "Search, sort and add 7TV emotes right from your server's page. Wide emotes are cut into pieces like :KEKW1: :KEKW2:."),
+        feat("Commands in Discord", "/emote add with a 7TV link (add cut:True for pieces). /emote zip and /sticker zip download them all as a ZIP."),
         feat("Manage emojis", "See every emoji and free slots, rename or delete them in one place."),
+        feat("Server settings", "Pick which channels and roles can use the bot, and a log channel that shows every emote and sticker change."),
         feat("Desktop app", "For big batches, stickers and your own files, get the free Windows app.")));
     liveCount();
     fetch("/api/config").then(function (r) { return r.json(); }).then(function (c) {
