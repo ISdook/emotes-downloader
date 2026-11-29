@@ -134,11 +134,7 @@
 
   // ------------------------------------------------------------ landing
   function landing(needLogin) {
-    var feat = function (t, d, href) {
-      if (!href) return el("div", { class: "card" }, el("h3", { text: t }), el("p", { text: d }));
-      return el("a", { class: "card link hl", href: href, target: "_blank", rel: "noopener" }, el("h3", { text: t }), el("p", { text: d }),
-        el("span", { class: "btn small" }, "Get it on GitHub ↗"));
-    };
+    var feat = function (t, d) { return el("div", { class: "card" }, el("h3", { text: t }), el("p", { text: d })); };
     show(
       el("section", { class: "hero" },
         el("h1", null, "Your 7TV emotes, ", el("span", { text: "in your Discord server" }), " in seconds"),
@@ -149,14 +145,15 @@
              : el("a", { href: "/login", class: "btn discord big" }, "Log in with Discord"),
           el("a", { href: "/api/invite", class: "btn ghost big", id: "addbot" }, "Add the bot to a server")),
         el("p", { class: "count", id: "count", hidden: true })),
+      el("h2", { class: "section-title", text: "What you can do" }),
       el("section", { class: "features" },
-        feat("Only your servers", "You only see servers where you can add emojis. Nobody else sees yours."),
         feat("Browse 7TV", "Search, sort and add 7TV emotes right from your server's page. Wide emotes are cut into pieces like :KEKW1: :KEKW2:."),
-        feat("Commands in Discord", "/emote add with a 7TV link (add cut:True for pieces). /emote zip and /sticker zip download them all as a ZIP."),
-        feat("Manage emojis", "See every emoji and free slots, rename or delete them in one place."),
+        feat("/emote add in Discord", "Paste a 7TV link in any channel. The name is optional, and cut:True cuts wide emotes into pieces."),
+        feat("Download everything", "/emote zip and /sticker zip give you a private link to a ZIP of all your server's emotes or stickers."),
+        feat("Manage emojis", "See every emoji and sticker and your free slots, then rename or delete them in one place."),
         feat("Server settings", "Pick which channels and roles can use the bot, and a log channel that shows every emote and sticker change."),
-        feat("Desktop app for Windows", "Free. For big batches, stickers and your own files, and sending them all to Discord at once.",
-          APP_URL)));
+        feat("Only your servers", "You only see servers where you can add emojis. Nobody else sees yours.")),
+      appBanner());
     liveCount();
     fetch("/api/config").then(function (r) { return r.json(); }).then(function (c) {
       var a = document.getElementById("addbot");
