@@ -90,15 +90,21 @@ try {
   w = await waitSent((m) => m.webhook === r.token, 9000);
   check("/emote add cut:True names pieces <name>1..4, cut to fit 32 chars", w.hit && /Added in 4 pieces: `:a_very_long_emote_name_that_goe1:`.*`:a_very_long_emote_name_that_goe4:`/.test(w.hit.content), w.hit && w.hit.content);
 
+  // --- animated wide emote: cut into animated WebP pieces
+  {
+    const a = await api("creator", "POST", `/api/guilds/${G}/7tv`, { link: "01AWIDE0000000000000000000", cut: true });
+    check("dashboard: animated wide emote is cut (uuh1 uuh2)", a.status === 200 && a.data.pieces === 2
+      && a.data.emojis.map((e) => e.name).join(" ") === "uuh1 uuh2", JSON.stringify(a.data).slice(0, 300));
+  }
   // --- a cut that was asked for but can't be made adds nothing (before: one wide emote at the wrong size).
-  // Local Images can't cut GIFs, so the animated wide fake emote always fails here.
+  // 01BWIDE's file is broken, so Images can't cut it.
   {
     const before = (await fk("/_state")).emojis.length;
-    const a = await api("creator", "POST", `/api/guilds/${G}/7tv`, { link: "01AWIDE0000000000000000000", cut: true });
+    const a = await api("creator", "POST", `/api/guilds/${G}/7tv`, { link: "01BWIDE0000000000000000000", cut: true });
     const after = (await fk("/_state")).emojis.length;
     check("dashboard: failed cut adds nothing and says why", a.status === 502 && a.data.code === "cut_failed"
       && /nothing was added/.test(a.data.error) && after === before, JSON.stringify(a));
-    r = await slash("creator", "emote", "add", [{ name: "link", value: "01AWIDE0000000000000000000" }, { name: "cut", value: true }]);
+    r = await slash("creator", "emote", "add", [{ name: "link", value: "01BWIDE0000000000000000000" }, { name: "cut", value: true }]);
     w = await waitSent((m) => m.webhook === r.token, 9000);
     check("/emote add cut:True: failed cut adds nothing and says why", w.hit && /nothing was added/.test(w.hit.content)
       && (await fk("/_state")).emojis.length === before, w.hit && w.hit.content);
@@ -229,7 +235,7 @@ try {
       return h;
     } };
     const pieces = await cutWithImages(fakeImages, new Uint8Array(10), { cols: 2, rows: 1, animated: true, limit: 256 * 1024 });
-    check("cut: one piece too big makes every piece smaller (same size)", pieces.length === 2 && pieces.every((p) => p.size === 96),
+    check("cut: one piece too big makes every piece smaller (same size), animated pieces are WebP", pieces.length === 2 && pieces.every((p) => p.size === 96 && p.mime === "image/webp"),
       JSON.stringify(pieces.map((p) => p.size)));
   }
 

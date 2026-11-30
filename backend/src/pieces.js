@@ -5,6 +5,9 @@
 
 export const MAX_PIECES = 8;                 // Discord shows up to ~8 emojis side by side on one line
 export const PIECE_SIZES = [128, 96, 64];    // tried in this order until every piece fits in 256 KB
+// Animated pieces are made as animated WebP: Cloudflare's GIFs are 4-5x bigger, so long emotes (ome5: 103
+// frames) didn't fit 256 KB even at 64 px. Discord takes animated WebP emojis and keeps them animated.
+export const ANIM_FORMAT = "image/webp";
 
 // Same rule as auto_grid() in the desktop app: each piece is one full-height square.
 // 384x112 (3.4:1) -> 4 pieces, 256x128 (2:1) -> 2, 160x128 -> 1 (not cut).
@@ -35,7 +38,7 @@ export function pieceBox(i, cols, size) {
 export async function cutWithImages(images, bytes, { cols, rows, animated, limit }) {
   if (!images) throw new Error("Images binding missing");
   const count = cols * rows;
-  const format = animated ? "image/gif" : "image/png";
+  const format = animated ? ANIM_FORMAT : "image/png";
   const one = async (i, size) => {
     const res = await images
       .input(new Response(bytes).body)
@@ -43,7 +46,7 @@ export async function cutWithImages(images, bytes, { cols, rows, animated, limit
       .transform({ trim: pieceBox(i, cols, size) })
       .output({ format, anim: !!animated });
     const out = new Uint8Array(await res.response().arrayBuffer());
-    return { bytes: out, size };
+    return { bytes: out, size, mime: format };
   };
   // Every piece of one emote must be the same size, or the cut emote looks broken (before, only the piece
   // that was over 256 KB was made smaller, so you got e.g. a 128 px left half next to a 96 px right half).
@@ -55,16 +58,17 @@ export async function cutWithImages(images, bytes, { cols, rows, animated, limit
   throw new Error("Even at 64 px a piece is over 256 KB");
 }
 
-// One emote that is too big for 256 KB: make it smaller instead of failing.
+// One emote that is too big for 256 KB: make it smaller instead of failing. Returns { bytes, mime }.
 export async function shrinkWithImages(images, bytes, { animated, limit }) {
   if (!images) throw new Error("Images binding missing");
+  const format = animated ? ANIM_FORMAT : "image/png";
   for (const size of PIECE_SIZES) {
     const res = await images
       .input(new Response(bytes).body)
       .transform({ width: size, height: size, fit: "scale-down" })
-      .output({ format: animated ? "image/gif" : "image/png", anim: !!animated });
+      .output({ format, anim: !!animated });
     const out = new Uint8Array(await res.response().arrayBuffer());
-    if (out.length <= limit) return out;
+    if (out.length <= limit) return { bytes: out, mime: format };
   }
   throw new Error("Still too big");
 }

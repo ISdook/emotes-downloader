@@ -699,7 +699,7 @@ async function sevenTvEmoji(env, link, { name, cut = true, strict = false } = {}
   // No name (or only spaces/symbols) → the emote's name on 7TV. Pieces get 1, 2, 3… added to it.
   const typed = cleanEmojiName(String(name || "").trim(), "");
   const baseName = typed.replace(/_/g, "").length ? typed : info.name;
-  const mime = info.animated ? "image/gif" : "image/png";
+  let mime = info.animated ? "image/gif" : "image/png";     // 7TV's own file (one piece, not shrunk)
   const biggest = info.files[0];
   const grid = pieceGrid(biggest.width, biggest.height);
   let note = "";
@@ -711,7 +711,7 @@ async function sevenTvEmoji(env, link, { name, cut = true, strict = false } = {}
         const src = await sevenTvFile(info, biggest);
         const pieces = await cutWithImages(env.IMAGES, src, { ...grid, animated: info.animated, limit: MAX_EMOJI });
         const names = pieceNames(baseName, pieces.length);
-        return { items: pieces.map((p, i) => ({ name: names[i], image: dataUri(p.bytes, mime) })), pieces: pieces.length, animated: info.animated, note };
+        return { items: pieces.map((p, i) => ({ name: names[i], image: dataUri(p.bytes, p.mime) })), pieces: pieces.length, animated: info.animated, note };
       } catch (e) {
         console.log("cut failed:", e && e.message);
         cutError = String((e && e.message) || e).slice(0, 200);
@@ -733,7 +733,9 @@ async function sevenTvEmoji(env, link, { name, cut = true, strict = false } = {}
   let bytes = fits ? await sevenTvFile(info, fits) : null;
   if ((!bytes || bytes.length > MAX_EMOJI) && env.IMAGES) {
     try {
-      bytes = await shrinkWithImages(env.IMAGES, bytes || await sevenTvFile(info, biggest), { animated: info.animated, limit: MAX_EMOJI });
+      const small = await shrinkWithImages(env.IMAGES, bytes || await sevenTvFile(info, biggest), { animated: info.animated, limit: MAX_EMOJI });
+      bytes = small.bytes;
+      mime = small.mime;
     } catch {
       bytes = null;
     }
