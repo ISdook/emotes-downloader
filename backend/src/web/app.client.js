@@ -97,8 +97,8 @@
       el("span", { class: "btn" }, "Get the desktop app ↗"));
   }
 
-  // "Sponsored" spot on the server page: the desktop app is the easier way to add emotes.
-  function sponsorCard() {
+  // The server page points to our own desktop app: the easier way to add emotes.
+  function appCard() {
     var hidden = false;
     try { hidden = sessionStorage.getItem("hideSponsor") === "1"; } catch (e) { /* storage blocked */ }
     if (hidden) return null;
@@ -107,10 +107,10 @@
       try { sessionStorage.setItem("hideSponsor", "1"); } catch (e) { /* storage blocked */ }
       card.remove();
     } }, "×");
-    card.appendChild(el("span", { class: "tag", text: "Sponsored" }));
+    card.appendChild(el("span", { class: "tag", text: "Our desktop app" }));
     card.appendChild(el("img", { src: "/icon.png", alt: "", width: "52", height: "52" }));
     card.appendChild(el("div", { class: "grow" },
-      el("div", { class: "t", text: "Adding emotes is easier in the Emotes Downloader app" }),
+      el("div", { class: "t", text: "Adding emotes is easier in our Emotes Downloader app" }),
       el("div", { class: "d", text: "Free for Windows. Pick many emotes and send them all at once, shrink any GIF or video to fit, "
         + "preview the cut before you add it, and make stickers that always fit 512 KB." })));
     card.appendChild(el("a", { class: "btn", href: APP_URL + "/releases/latest", target: "_blank", rel: "noopener" }, "Get the app ↗"));
@@ -568,7 +568,7 @@
             el("div", { class: "muted", text: "Boost level " + g.tier + (g.can_manage ? "" : " · you can add emojis, but not rename or delete them") })),
           el("a", { href: "/dashboard", "data-nav": true, class: "btn ghost" }, "← All servers")),
         el("div", { class: "srv" }, side,
-          el("div", { class: "srvmain" }, bars, sponsorCard(), addCard, stickerCard, head, listBox)));
+          el("div", { class: "srvmain" }, bars, appCard(), addCard, stickerCard, head, listBox)));
     }).catch(function (e) {
       if (page !== pageGen) return;
       show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: e.message }),
