@@ -191,6 +191,7 @@
 
   function renderNav() {
     clear(nav);
+    nav.appendChild(el("a", { href: "/changelog", "data-nav": true, class: "btn ghost small navlog", title: "What's new on the website and the bot" }, "📝 Changelog"));
     nav.appendChild(el("a", { href: APP_URL, target: "_blank", rel: "noopener", class: "btn ghost small navapp",
       title: "The free Windows app on GitHub" }, "⬇ Desktop app"));
     if (ME) {
@@ -912,7 +913,7 @@
       ["new", "Fit: choose Fill, Stretch, Bars or Crop when you add an emote or sticker, with the same names as the desktop app. Fill only stretches a little; Bars never cuts anything off; Crop trims the edges."],
       ["new", "/emote add has a new fit: option."],
       ["new", "Download all (.zip) on the Emojis and Stickers pages, for Administrators and Manage Expressions. Emotes and stickers come in separate ZIPs."],
-      ["new", "This changelog page."],
+      ["new", "This changelog page, with a Changelog button in the top bar."],
       ["change", "/emote add no longer has a name option: it always uses the emote's name from 7TV. (On the website you can still type a name.)"],
       ["change", "ZIP download links now work for 5 minutes. To keep the bot fast when many people download at once, a server's list is shared for 5 minutes, so a brand-new emote may take a few minutes to show up in the ZIP."],
       ["change", "Server pages show a card for our desktop app, the easiest way to add many emotes at once. Press × to hide it."],

@@ -24,6 +24,7 @@ import queue
 import re
 import subprocess
 import sys
+from collections import OrderedDict
 import shutil
 import tempfile
 import threading
@@ -39,7 +40,7 @@ except ImportError:  # pragma: no cover
     print("Pillow is missing. Install it with:  python -m pip install pillow")
     sys.exit(1)
 
-__version__ = "1.14.1"
+__version__ = "1.14.2"
 UA = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) emotes-downloader/{__version__}"
 GITHUB_REPO = "ISdook/emotes-downloader"
 PORTABLE_ASSET = "Emotes-Downloader-Portable.exe"
@@ -54,6 +55,12 @@ DISCORD_LIMIT = 256 * 1024          # Discord emoji upload limit
 SAFE_LIMIT = DISCORD_LIMIT - 2048    # small safety margin
 MAX_GRID = 10
 THUMB_CACHE_MAX = 300                # Browse 7TV previews kept in memory (animated ones can be several MB each)
+# Browse 7TV: every preview frame on screen is a Tk photo, and on Windows each one holds GDI handles (max ~10,000 per
+# app). Hundreds of animated emotes with 240 frames each made Tk run out and crash the whole app (issue #1). So each
+# preview plays at most THUMB_MAX_FRAMES frames, and the window keeps at most PHOTO_BUDGET of them: emotes far off
+# screen give theirs back and get them again when you scroll to them.
+THUMB_MAX_FRAMES = 60
+PHOTO_BUDGET = 2400
 CONFIG_PATH = Path.home() / ".emotes_downloader.json"
 
 LANCZOS = Image.Resampling.LANCZOS
@@ -227,7 +234,22 @@ def fetch_thumb(ref):
     return im.convert("RGBA").copy()
 
 
-def fetch_thumb_frames(ref, box, max_frames=240):
+def thin_frames(frames, durs, n):
+    """At most n frames, same total time: the dropped frames' time goes to the frame before them."""
+    if len(frames) <= n:
+        return frames, durs
+    step = -(-len(frames) // n)
+    out_f, out_d = [], []
+    for k, (f, d) in enumerate(zip(frames, durs)):
+        if k % step:
+            out_d[-1] += d
+        else:
+            out_f.append(f)
+            out_d.append(d)
+    return out_f, out_d
+
+
+def fetch_thumb_frames(ref, box, max_frames=THUMB_MAX_FRAMES):
     """Preview frames for the Browse grid: every frame of 2x.webp (already composited by Pillow), scaled to fit
     `box`. Returns (frames, durations_ms). A still emote gives one frame."""
     url = ref.host.get("url") or f"//cdn.7tv.app/emote/{ref.id}"
@@ -5712,7 +5734,8 @@ def run_gui(start_hidden=False):
             top.grid_columnconfigure(0, weight=1)
             top.grid_rowconfigure(2, weight=1)
             st = dict(query="", cat="TRENDING_DAY", page=1, total=0, loading=False, gen=0, refs=[], cols=0,
-                      saved={}, thumbs={}, imgs={}, durs={}, anim={}, ticking=False)
+                      saved={}, thumbs={}, imgs=OrderedDict(), durs={}, anim={}, ticking=False,
+                      photos=0, pending=set())     # photos: Tk photos alive now (see PHOTO_BUDGET)
 
             head = ctk.CTkFrame(top, fg_color="transparent")
             head.grid(row=0, column=0, sticky="ew", padx=20, pady=(18, 8))
@@ -5742,7 +5765,22 @@ def run_gui(start_hidden=False):
             cv.grid(row=0, column=0, sticky="nsew", padx=(px(10), 0), pady=px(10))
             bar = ctk.CTkScrollbar(wrap, command=cv.yview, button_color=C["card_hi"], button_hover_color=C["border"])
             bar.grid(row=0, column=1, sticky="ns", padx=(0, 4), pady=8)
-            cv.configure(yscrollcommand=lambda a, b_: (bar.set(a, b_), maybe_more()))
+            fill_job = {"id": None}
+
+            def fill_visible():
+                fill_job["id"] = None
+                if not top.winfo_exists():
+                    return
+                for i in sorted(st["pending"]):
+                    if i < len(st["refs"]) and near_view(i):
+                        place_thumb(i)
+                    elif i >= len(st["refs"]):
+                        st["pending"].discard(i)
+
+            def schedule_fill():
+                if st["pending"] and fill_job["id"] is None:
+                    fill_job["id"] = top.after(60, fill_visible)
+            cv.configure(yscrollcommand=lambda a, b_: (bar.set(a, b_), maybe_more(), schedule_fill()))
 
             foot = ctk.CTkFrame(top, fg_color="transparent")
             foot.grid(row=3, column=0, sticky="ew", padx=20, pady=12)
@@ -5833,18 +5871,56 @@ def run_gui(start_hidden=False):
                        lambda i=i, ref=ref: save_it(i, ref), f"save{i}", icon)
                 cv.tag_bind(f"openarea{i}", "<Double-Button-1>", lambda _e, ref=ref: open_it(ref))
 
+            def near_view(i, margin=2):
+                """Is card i on screen, or within `margin` rows of it?"""
+                y0 = cv.canvasy(0)
+                h = cv.winfo_height()
+                y1 = y0 + (h if h > 50 else 900)        # not drawn yet: count the first screen as visible
+                _, cy = origin(i)
+                return cy + CH >= y0 - margin * (CH + GAP) and cy <= y1 + margin * (CH + GAP)
+
+            def drop_photos(rid):
+                """Give back one emote's photos (it's far off screen). It gets them again when it comes back."""
+                imgs = st["imgs"].pop(rid, None)
+                if imgs is None:
+                    return
+                st["photos"] -= len(imgs)
+                st["durs"].pop(rid, None)
+                for j, r in enumerate(st["refs"]):
+                    if r.id == rid:
+                        cv.delete(f"thumb{j}")
+                        st["anim"].pop(j, None)
+                        st["pending"].add(j)
+
+            def make_room(n):
+                while st["photos"] + n > PHOTO_BUDGET and st["imgs"]:
+                    shown = {st["refs"][j].id for j in range(len(st["refs"])) if near_view(j, 0)}
+                    victim = next((rid for rid in st["imgs"] if rid not in shown), None)   # oldest first
+                    if victim is None:
+                        return                           # everything left is on screen
+                    drop_photos(victim)
+
             def place_thumb(i):
                 ref = st["refs"][i]
                 got_ = st["thumbs"].get(ref.id)
                 if got_ is None:
                     return
-                frames, durs = got_
+                if not near_view(i):
+                    st["pending"].add(i)                 # made when it's scrolled into view (fill_visible)
+                    return
+                st["pending"].discard(i)
                 x, y = origin(i)
                 if ref.id not in st["imgs"]:
+                    frames, durs = thin_frames(*got_, THUMB_MAX_FRAMES)
+                    make_room(len(frames))
                     st["imgs"][ref.id] = [ImageTk.PhotoImage(f) for f in frames]
+                    st["photos"] += len(frames)
                     st["durs"][ref.id] = (durs, sum(durs))
+                else:
+                    st["imgs"].move_to_end(ref.id)
+                frames = st["imgs"][ref.id]
                 cv.delete(f"thumb{i}")
-                cv.create_image(x + CW // 2, y + px(8) + TH // 2, image=st["imgs"][ref.id][0], tags=(f"thumb{i}", f"openarea{i}"))
+                cv.create_image(x + CW // 2, y + px(8) + TH // 2, image=frames[0], tags=(f"thumb{i}", f"openarea{i}"))
                 if len(frames) > 1:
                     st["anim"][i] = [ref.id, 0]
                     if not st["ticking"]:
@@ -5943,8 +6019,12 @@ def run_gui(start_hidden=False):
                         st["cat"] = cat
                     st.update(page=1, refs=[], gen=st["gen"] + 1)
                     st["anim"].clear()
+                    st["pending"].clear()
                     cv.yview_moveto(0)
                     redraw_all()
+                    st["imgs"].clear()                   # the old search's photos (after its canvas items are gone)
+                    st["durs"].clear()
+                    st["photos"] = 0
                 st["loading"] = True
                 gen = st["gen"]
                 more.configure(state="disabled", text="Loading…")
