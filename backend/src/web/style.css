@@ -61,7 +61,8 @@ main { max-width: 1080px; margin: 0 auto; padding: 28px 20px 60px; min-height: c
 .appbanner .grow { flex: 1; min-width: 0; }
 .appbanner .t { font-weight: 700; font-size: 16px; margin-bottom: 4px; }
 .appbanner .d { color: var(--muted); font-size: 14px; }
-@media (max-width: 640px) { .navapp { display: none; } .appbanner { flex-direction: column; align-items: flex-start; } }
+@media (max-width: 640px) { .navapp { display: none; } .appbanner { flex-direction: column; align-items: flex-start; }
+  .top { flex-wrap: wrap; gap: 10px; padding: 12px 16px; } #nav { flex-wrap: wrap; gap: 6px; } .me > span { display: none; } }
 h2 { font-size: 13px; letter-spacing: .8px; text-transform: uppercase; color: var(--muted); margin: 30px 0 12px; }
 h2:first-child { margin-top: 0; }
 
