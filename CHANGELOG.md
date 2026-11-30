@@ -2,6 +2,12 @@
 
 Every release gets an entry here. The release build fails without one, and the text becomes the GitHub release notes and the app's "What's new" window.
 
+## v1.14.2 — 2026-11-30
+- **Fixed a crash in Browse 7TV.** Scrolling through many animated emotes could close the whole app. Windows only lets an app hold so many pictures, and every frame of every preview used some
+  - Previews now play at most 60 frames (same speed), and emotes far off screen give their pictures back until you scroll to them again
+  - A new search frees the previews of the last one
+- Thanks for the error report ([#1](https://github.com/ISdook/emotes-downloader/issues/1))
+
 ## v1.14.1 — 2026-11-30
 - **Fixed: opening the Log froze the app on Windows.** Pressing **Log** or **Show** next to **Error log** in Settings → About could open the Log window hidden while locking clicks, so the app looked frozen. The Log window now opens visibly on top and works properly from both the main window and Settings
 
