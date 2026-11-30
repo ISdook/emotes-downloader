@@ -5,9 +5,13 @@
 
 export const MAX_PIECES = 8;                 // Discord shows up to ~8 emojis side by side on one line
 export const PIECE_SIZES = [128, 96, 64];    // tried in this order until every piece fits in 256 KB
-// Animated pieces are made as animated WebP: Cloudflare's GIFs are 4-5x bigger, so long emotes (ome5: 103
-// frames) didn't fit 256 KB even at 64 px. Discord takes animated WebP emojis and keeps them animated.
+// Animated pieces are made as animated WebP with a set quality. Cloudflare's GIFs are big (ome5, 103 frames:
+// 354 KB per 128 px piece, still over 256 KB at 64 px), and WebP without a quality is near-lossless (698 KB).
+// At quality 80 the same piece is ~120 KB. Discord takes animated WebP emojis and keeps them animated.
 export const ANIM_FORMAT = "image/webp";
+// Tried in order until every piece fits: full size first, then lower quality, then smaller.
+export const ANIM_STEPS = [{ size: 128, quality: 80 }, { size: 128, quality: 60 }, { size: 96, quality: 60 }, { size: 64, quality: 60 }];
+const STILL_STEPS = PIECE_SIZES.map((size) => ({ size }));
 
 // Same rule as auto_grid() in the desktop app: each piece is one full-height square.
 // 384x112 (3.4:1) -> 4 pieces, 256x128 (2:1) -> 2, 160x128 -> 1 (not cut).
@@ -39,20 +43,20 @@ export async function cutWithImages(images, bytes, { cols, rows, animated, limit
   if (!images) throw new Error("Images binding missing");
   const count = cols * rows;
   const format = animated ? ANIM_FORMAT : "image/png";
-  const one = async (i, size) => {
+  const one = async (i, size, quality) => {
     const res = await images
       .input(new Response(bytes).body)
       .transform({ width: cols * size, height: rows * size, fit: "squeeze" })
       .transform({ trim: pieceBox(i, cols, size) })
-      .output({ format, anim: !!animated });
+      .output({ format, anim: !!animated, ...(quality ? { quality } : {}) });
     const out = new Uint8Array(await res.response().arrayBuffer());
     return { bytes: out, size, mime: format };
   };
   // Every piece of one emote must be the same size, or the cut emote looks broken (before, only the piece
   // that was over 256 KB was made smaller, so you got e.g. a 128 px left half next to a 96 px right half).
-  // So: all pieces at 128 px; if any is too big, all of them again at 96 px, then 64 px.
-  for (const size of PIECE_SIZES) {
-    const pieces = await Promise.all(Array.from({ length: count }, (_, i) => one(i, size)));
+  // So every step makes all pieces again (see ANIM_STEPS; still emotes: 128, 96, 64 px).
+  for (const { size, quality } of animated ? ANIM_STEPS : STILL_STEPS) {
+    const pieces = await Promise.all(Array.from({ length: count }, (_, i) => one(i, size, quality)));
     if (pieces.every((p) => p.bytes.length <= limit)) return pieces;
   }
   throw new Error("Even at 64 px a piece is over 256 KB");
@@ -62,11 +66,11 @@ export async function cutWithImages(images, bytes, { cols, rows, animated, limit
 export async function shrinkWithImages(images, bytes, { animated, limit }) {
   if (!images) throw new Error("Images binding missing");
   const format = animated ? ANIM_FORMAT : "image/png";
-  for (const size of PIECE_SIZES) {
+  for (const { size, quality } of animated ? ANIM_STEPS : STILL_STEPS) {
     const res = await images
       .input(new Response(bytes).body)
       .transform({ width: size, height: size, fit: "scale-down" })
-      .output({ format, anim: !!animated });
+      .output({ format, anim: !!animated, ...(quality ? { quality } : {}) });
     const out = new Uint8Array(await res.response().arrayBuffer());
     if (out.length <= limit) return { bytes: out, mime: format };
   }
