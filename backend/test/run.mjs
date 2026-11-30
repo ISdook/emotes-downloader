@@ -182,6 +182,8 @@ try {
   check("export proxy: refuses anything but a Discord emoji/sticker file", r.status === 400);
   r = await fetch(`${W}/export?${q}`);
   check("/export page served", r.status === 200 && (await r.text()).includes("app.js"));
+  r = await fetch(`${W}/changelog`);
+  check("/changelog page served", r.status === 200 && (await r.text()).includes("app.js"));
   r = await fetch(`${W}/jszip.js`);
   check("/jszip.js served", r.status === 200 && (await r.text()).includes("JSZip v3"));
 

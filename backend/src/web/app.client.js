@@ -223,6 +223,7 @@
     if (p === "/privacy") return legal("privacy");
     if (p === "/export") return exporter();
     if (p === "/terms") return legal("terms");
+    if (p === "/changelog") return changelog();
     if (p === "/dashboard") return ME ? dashboard() : landing(true);
     var m = /^\/dashboard\/(\d{15,21})$/.exec(p);
     if (m) return ME ? server(m[1]) : landing(true);
@@ -241,7 +242,8 @@
           ME ? el("a", { href: "/dashboard", "data-nav": true, class: "btn big" }, "Open my servers")
              : el("a", { href: "/login", class: "btn discord big" }, "Log in with Discord"),
           el("a", { href: "/api/invite", class: "btn ghost big", id: "addbot" }, "Add the bot to a server")),
-        el("p", { class: "count", id: "count", hidden: true })),
+        el("p", { class: "count", id: "count", hidden: true }),
+        el("p", { class: "whatsnew" }, el("a", { href: "/changelog", "data-nav": true }, "What's new: " + WEB_CHANGES[0].title + " →"))),
       el("h2", { class: "section-title", text: "What you can do" }),
       el("section", { class: "features" },
         feat("Browse 7TV", "Search, sort and add 7TV emotes right from your server's page. Wide emotes are cut into pieces like :KEKW1: :KEKW2:."),
@@ -900,6 +902,78 @@
       title.textContent = "Download link problem";
       sub.textContent = e.message; sub.className = "bad"; bar.hidden = true;
     });
+  }
+
+  // ------------------------------------------------------------ changelog (website + bot)
+  // Newest first. Add an entry for every change to the website or the bot that people can see.
+  var WEB_CHANGES = [
+    { date: "2026-11-30", title: "Stickers, Fit and ZIP downloads", items: [
+      ["new", "Add stickers on the website: paste a 7TV link to make it a 320 × 320 sticker, or drop your own pictures. Browse 7TV has an “Add as sticker” button too."],
+      ["new", "Fit: choose Fill, Stretch, Bars or Crop when you add an emote or sticker, with the same names as the desktop app. Fill only stretches a little; Bars never cuts anything off; Crop trims the edges."],
+      ["new", "/emote add has a new fit: option."],
+      ["new", "Download all (.zip) on the Emojis and Stickers pages, for Administrators and Manage Expressions. Emotes and stickers come in separate ZIPs."],
+      ["new", "This changelog page."],
+      ["change", "/emote add no longer has a name option: it always uses the emote's name from 7TV. (On the website you can still type a name.)"],
+      ["change", "ZIP download links now work for 5 minutes. To keep the bot fast when many people download at once, a server's list is shared for 5 minutes, so a brand-new emote may take a few minutes to show up in the ZIP."],
+      ["change", "Server pages show a card for our desktop app, the easiest way to add many emotes at once. Press × to hide it."],
+    ] },
+    { date: "2026-11-30", title: "Better cutting and a new server page", items: [
+      ["new", "The server page has a menu on the left, with Server settings at the top."],
+      ["fix", "Long animated emotes that are cut into pieces now fit Discord's 256 KB at the full 128 px, so they stay sharp."],
+      ["fix", "Every piece of a cut emote is the same size (before, one half could be smaller than the other)."],
+      ["fix", "Wide emotes are no longer squashed when they're cut: the sides are see-through instead."],
+      ["fix", "When a cut was asked for but couldn't be made, nothing is added and you see why. Before, one wide emote was added at the wrong size."],
+      ["fix", "The top bar fits on phones, with no sideways scrolling."],
+      ["fix", "Switching sections or servers quickly no longer shows the wrong page."],
+      ["fix", "A server works right after you invite the bot, without waiting."],
+      ["fix", "Logging out is safer: other websites can't log you out."],
+      ["fix", "Website updates show up right away, not after an old copy expires."],
+      ["change", "A clearer start page, and a Desktop app link in the top bar."],
+    ] },
+    { date: "2026-11-30", title: "Server settings, change log and Browse 7TV", items: [
+      ["new", "Browse 7TV on your server's page: search, sort by Trending, Popular or New, show only animated or still emotes, and add with one click."],
+      ["new", "Server settings (Administrator or Manage Server): pick the channels where bot commands work and the roles that may use them."],
+      ["new", "Change log: pick a log channel and the bot posts every emote and sticker that is added, deleted or renamed, with who did it and when. Changes made in Discord itself show up within about a minute."],
+      ["new", "/emote zip and /sticker zip: a private link to a ZIP of every emote or sticker in the server. The ZIP is made in your browser."],
+    ] },
+    { date: "2026-11-28", title: "Names and limits", items: [
+      ["change", "/emote add uses the emote's 7TV name when the name is left empty or has no letters or numbers."],
+      ["fix", "When you reach the hourly limit, you're told exactly how long to wait."],
+    ] },
+    { date: "2026-11-27", title: "Cutting wide emotes", items: [
+      ["new", "Wide 7TV emotes are cut into pieces like :KEKW1: :KEKW2: on the website, and with /emote add cut:True. Still emotes too, not just animated ones."],
+      ["new", "The bot is now called Emotes Downloader and uses the app's icon. Its profile shows the GitHub link, the developer and how many servers use it."],
+      ["new", "The start page shows how many servers use the bot, live."],
+    ] },
+    { date: "2026-11-27", title: "Launch: Log in with Discord", items: [
+      ["new", "Log in with Discord and see your servers. You only see servers where you can add emojis; nobody else sees yours."],
+      ["new", "The public bot: invite it, then add 7TV emotes from the website or with /emote add."],
+      ["new", "See every emoji and sticker and your free slots, and rename or delete them."],
+      ["new", "History: see who added what, and when."],
+      ["new", "Privacy Policy and Terms of Service pages."],
+    ] },
+  ];
+
+  function changelog() {
+    var TAG = { new: "New", fix: "Fixed", change: "Changed" };
+    var fmt = function (d) {
+      return new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+    };
+    var list = el("div", { class: "changes" });
+    WEB_CHANGES.forEach(function (c) {
+      var ul = el("ul");
+      c.items.forEach(function (it) {
+        ul.appendChild(el("li", null, el("span", { class: "ctag " + it[0], text: TAG[it[0]] || it[0] }), el("span", { text: it[1] })));
+      });
+      list.appendChild(el("section", { class: "card release" },
+        el("div", { class: "rhead" }, el("h3", { text: c.title }), el("span", { class: "faint small-text", text: fmt(c.date) })), ul));
+    });
+    show(el("article", { class: "changelog" },
+      el("h1", { text: "What's new" }),
+      el("p", { class: "muted" }, "Updates to the website and the Discord bot. The desktop app has its own list in ",
+        el("a", { href: APP_URL + "/blob/main/CHANGELOG.md", target: "_blank", rel: "noopener" }, "CHANGELOG.md"),
+        " and in the app (Settings → Updates → What's new)."),
+      list));
   }
 
   // ------------------------------------------------------------ privacy / terms

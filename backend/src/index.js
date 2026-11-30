@@ -1172,7 +1172,7 @@ async function route(req, env, ctx, audit) {
   }
   if (M === "GET" && p === "/app.js") return new Response(CLIENT_JS, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "max-age=300", ...SECURITY } });
   if (M === "GET" && p === "/jszip.js") return new Response(JSZIP_JS, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "max-age=86400", ...SECURITY } });
-  if (M === "GET" && (p === "/" || p === "/dashboard" || p.startsWith("/dashboard/") || p === "/privacy" || p === "/terms" || p === "/export")) {
+  if (M === "GET" && (p === "/" || p === "/dashboard" || p.startsWith("/dashboard/") || p === "/privacy" || p === "/terms" || p === "/export" || p === "/changelog")) {
     return page(env, req);
   }
   if (M === "POST" && p === "/interactions") return interactions(req, env, ctx);
