@@ -39,14 +39,18 @@ export function pieceBox(i, cols, size) {
 
 // Cuts `bytes` (a GIF/PNG/WebP) into pieces with the Images binding.
 // Returns [{ bytes, size }] in order. Throws if Images isn't available or a piece can't fit `limit`.
-export async function cutWithImages(images, bytes, { cols, rows, animated, limit }) {
+// Workers Free allows 50 subrequests per request. A cut also needs 7TV, Discord uploads (one per piece, maybe
+// retried) and the log, so the image jobs of one cut are capped at MAX_IMAGE_JOBS.
+export const MAX_IMAGE_JOBS = 20;
+
+export async function cutWithImages(images, bytes, { cols, rows, animated, limit, maxJobs = MAX_IMAGE_JOBS }) {
   if (!images) throw new Error("Images binding missing");
   const count = cols * rows;
   const format = animated ? ANIM_FORMAT : "image/png";
   const one = async (i, size, quality) => {
     const res = await images
       .input(new Response(bytes).body)
-      .transform({ width: cols * size, height: rows * size, fit: "squeeze" })
+      .transform({ width: cols * size, height: rows * size, fit: "pad", background: "rgba(0,0,0,0)" })
       .transform({ trim: pieceBox(i, cols, size) })
       .output({ format, anim: !!animated, ...(quality ? { quality } : {}) });
     const out = new Uint8Array(await res.response().arrayBuffer());
@@ -54,12 +58,20 @@ export async function cutWithImages(images, bytes, { cols, rows, animated, limit
   };
   // Every piece of one emote must be the same size, or the cut emote looks broken (before, only the piece
   // that was over 256 KB was made smaller, so you got e.g. a 128 px left half next to a 96 px right half).
-  // So every step makes all pieces again (see ANIM_STEPS; still emotes: 128, 96, 64 px).
-  for (const { size, quality } of animated ? ANIM_STEPS : STILL_STEPS) {
+  // So every step makes all pieces again (see ANIM_STEPS; still emotes: 128, 96, 64 px). When the biggest piece
+  // is far over the limit, the next step can't fit either, so it's skipped (fewer image jobs).
+  const steps = animated ? ANIM_STEPS : STILL_STEPS;
+  let jobs = 0;
+  for (let s = 0; s < steps.length; s++) {
+    if (jobs + count > maxJobs) break;
+    const { size, quality } = steps[s];
     const pieces = await Promise.all(Array.from({ length: count }, (_, i) => one(i, size, quality)));
-    if (pieces.every((p) => p.bytes.length <= limit)) return pieces;
+    jobs += count;
+    const biggest = Math.max(...pieces.map((p) => p.bytes.length));
+    if (biggest <= limit) return pieces;
+    if (biggest > limit * 1.8 && s < steps.length - 2) s++;     // way too big: skip one step
   }
-  throw new Error("Even at 64 px a piece is over 256 KB");
+  throw new Error("a piece is still over 256 KB after making it smaller");
 }
 
 // One emote that is too big for 256 KB: make it smaller instead of failing. Returns { bytes, mime }.

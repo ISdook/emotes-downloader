@@ -8,7 +8,7 @@ import crypto from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { pollAuditLogs } from "../src/audit.js";
-import { cutWithImages } from "../src/pieces.js";
+import { cutWithImages, MAX_IMAGE_JOBS } from "../src/pieces.js";
 
 const BACK = fileURLToPath(new URL("..", import.meta.url));
 const FAKE = "http://127.0.0.1:8788";
@@ -237,6 +237,36 @@ try {
     const pieces = await cutWithImages(fakeImages, new Uint8Array(10), { cols: 2, rows: 1, animated: true, limit: 256 * 1024 });
     check("cut: one piece too big makes every piece smaller (same size), animated pieces are WebP", pieces.length === 2 && pieces.every((p) => p.size === 96 && p.mime === "image/webp"),
       JSON.stringify(pieces.map((p) => p.size)));
+  }
+
+  // --- cutting: never more than MAX_IMAGE_JOBS image jobs (Workers Free: 50 subrequests per request)
+  {
+    let calls = 0;
+    const huge = { input: () => {
+      const h = { transform: () => h, output: async () => { calls++; return { response: () => new Response(new Uint8Array(900 * 1024)) }; } };
+      return h;
+    } };
+    let err = null;
+    try { await cutWithImages(huge, new Uint8Array(10), { cols: 8, rows: 1, animated: true, limit: 256 * 1024 }); } catch (e) { err = e; }
+    check("cut: an 8-piece emote that never fits stops at the image-job cap", !!err && calls <= MAX_IMAGE_JOBS && calls >= 16,
+      `calls=${calls} err=${err && err.message}`);
+    // pad keeps the shape (no squeeze stretching)
+    let fit = null;
+    const spy = { input: () => { const h = { transform: (o) => { if (o.fit) fit = o; return h; },
+      output: async () => ({ response: () => new Response(new Uint8Array(10)) }) }; return h; } };
+    await cutWithImages(spy, new Uint8Array(10), { cols: 2, rows: 1, animated: false, limit: 256 * 1024 });
+    check("cut: pads to squares with see-through sides instead of stretching", fit && fit.fit === "pad" && /rgba\(0,0,0,0\)/.test(fit.background),
+      JSON.stringify(fit));
+  }
+
+  // --- logout only by POST from the dashboard
+  {
+    const g = await fetch(`${W}/logout`, { redirect: "manual", headers: { cookie: `ed_session=${tok.nobody}` } });
+    const still = await fetch(`${W}/api/me`, { headers: { cookie: `ed_session=${tok.nobody}` } });
+    const x = await fetch(`${W}/logout`, { method: "POST", headers: { cookie: `ed_session=${tok.nobody}`, origin: "https://evil.example" } });
+    const still2 = await fetch(`${W}/api/me`, { headers: { cookie: `ed_session=${tok.nobody}` } });
+    check("logout: GET and other sites can't log you out", g.status !== 302 && still.status === 200 && x.status === 403 && still2.status === 200,
+      `${g.status} ${still.status} ${x.status} ${still2.status}`);
   }
 
   // --- busy server: more audit log entries than the cron can read in one run (fake DB + API, no Worker)
