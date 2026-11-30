@@ -120,6 +120,7 @@
   }
 
   function render() {
+    main.className = "";             // every page starts normal width; the server page widens itself
     var p = location.pathname.replace(/\/+$/, "") || "/";
     if (CFG.error) { show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: CFG.error }),
       el("a", { href: "/", class: "btn ghost" }, "Back to the start"))); CFG.error = ""; return; }
@@ -273,19 +274,39 @@
 
       var listBox = el("div", { class: "grid" });
       var search = el("input", { type: "search", placeholder: "Search…", oninput: function () { state.q = search.value.toLowerCase(); draw(); } });
-      var tabs = el("div", { class: "tabs" });
-      var mkTab = function (id, label) {
-        return el("button", { class: state.tab === id ? "on" : "", onclick: function () { state.tab = id; drawTabs(); draw(); } }, label);
+      // The server's menu: a sidebar on the left, Settings first so it's easy to find.
+      var side = el("nav", { class: "side", "aria-label": "Server menu" });
+      var TITLES = { settings: "Server settings", emojis: "Emojis", stickers: "Stickers", browse: "Browse 7TV", history: "History" };
+      var head = el("div", { class: "panelhead" });
+      var addCard = null;
+      var go = function (id) { state.tab = id; drawTabs(); draw(); };
+      var mkItem = function (id, ico, label, sub, extra) {
+        extra = extra || {};
+        var b = el("button", { class: "item" + (state.tab === id ? " on" : "") + (extra.cls ? " " + extra.cls : ""),
+          title: extra.title || "", onclick: function () { go(id); } },
+          el("span", { class: "ico", text: ico }),
+          el("span", { class: "txt" }, el("span", { class: "l", text: label }), el("span", { class: "s", text: sub })),
+          extra.count != null ? el("span", { class: "cnt", text: String(extra.count) }) : null);
+        if (extra.disabled) b.disabled = true;
+        return b;
       };
       var drawTabs = function () {
-        clear(tabs);
-        tabs.appendChild(mkTab("emojis", "Emojis (" + g.emojis.length + ")"));
-        tabs.appendChild(mkTab("stickers", "Stickers (" + g.stickers.length + ")"));
-        tabs.appendChild(mkTab("history", "History"));
-        tabs.appendChild(mkTab("browse", "Browse 7TV"));
-        if (g.can_settings) tabs.appendChild(mkTab("settings", "Settings"));
-        tabs.appendChild(el("span", { class: "grow" }));
-        if (state.tab === "emojis" || state.tab === "stickers") tabs.appendChild(search);
+        clear(side);
+        side.appendChild(el("div", { class: "sidehead", text: "Server menu" }));
+        side.appendChild(g.can_settings
+          ? mkItem("settings", "⚙", "Server settings", "Channels, roles, log channel", { cls: "hl" })
+          : mkItem("settings", "⚙", "Server settings", "Needs Manage Server", { cls: "hl", disabled: true,
+              title: "Only members with Manage Server or Administrator can change the bot's settings" }));
+        side.appendChild(el("div", { class: "sep" }));
+        side.appendChild(mkItem("emojis", "😀", "Emojis", "See, add, rename, delete", { count: g.emojis.length }));
+        side.appendChild(mkItem("stickers", "🏷", "Stickers", "Your server's stickers", { count: g.stickers.length }));
+        side.appendChild(mkItem("browse", "🔎", "Browse 7TV", "Search and add emotes"));
+        side.appendChild(mkItem("history", "🕘", "History", "What was added and by who"));
+        clear(head);
+        head.appendChild(el("h2", { text: TITLES[state.tab] || "" }));
+        head.appendChild(el("span", { class: "grow" }));
+        if (state.tab === "emojis" || state.tab === "stickers") head.appendChild(search);
+        if (addCard) addCard.hidden = state.tab !== "emojis";
       };
       var draw = function () {
         clear(listBox);
@@ -351,16 +372,17 @@
           if (!quiet || state.tab === "emojis" || state.tab === "stickers") draw();
         }).catch(function () {});
       };
+      addCard = el("div", null, el("h2", { text: "Add emotes" }),
+        el("div", { class: "card" }, el("div", { class: "addrow" }, link, nameIn, addBtn), cutRow, drop, fileIn, result));
       drawBars(); drawTabs(); draw();
+      main.className = "wide";
       show(
         el("div", { class: "ghead" }, icon(g, 128),
           el("div", { class: "grow" }, el("h1", { text: g.name }),
             el("div", { class: "muted", text: "Boost level " + g.tier + (g.can_manage ? "" : " · you can add emojis, but not rename or delete them") })),
           el("a", { href: "/dashboard", "data-nav": true, class: "btn ghost" }, "← All servers")),
-        bars,
-        el("h2", { text: "Add emotes" }),
-        el("div", { class: "card" }, el("div", { class: "addrow" }, link, nameIn, addBtn), cutRow, drop, fileIn, result),
-        tabs, listBox);
+        el("div", { class: "srv" }, side,
+          el("div", { class: "srvmain" }, bars, addCard, head, listBox)));
     }).catch(function (e) {
       show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: e.message }),
         el("a", { href: "/dashboard", "data-nav": true, class: "btn ghost" }, "← All servers")));
