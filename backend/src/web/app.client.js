@@ -119,7 +119,11 @@
     }).then(function (me) { ME = me; renderNav(); return me; }).catch(function () { ME = null; renderNav(); });
   }
 
+  // Every page drawn gets a number. A slow answer for a page you already left (e.g. you opened a server and
+  // went back to the list) checks it and does nothing, instead of drawing over the page you're on now.
+  var pageGen = 0;
   function render() {
+    pageGen++;
     main.className = "";             // every page starts normal width; the server page widens itself
     var p = location.pathname.replace(/\/+$/, "") || "/";
     if (CFG.error) { show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: CFG.error }),
@@ -182,9 +186,11 @@
 
   // ------------------------------------------------------------ my servers
   function dashboard() {
+    var page = pageGen;
     show(el("p", { class: "muted center pad", text: "Loading your servers…" }));
     var go = function (fresh) {
       api("GET", "/api/guilds" + (fresh ? "?fresh=1" : "")).then(function (d) {
+        if (page !== pageGen) return;
         var ready = el("div", { class: "servers" });
         d.ready.forEach(function (g) {
           ready.appendChild(el("a", { class: "server", href: "/dashboard/" + g.id, "data-nav": true }, icon(g),
@@ -204,17 +210,22 @@
           ready, el("h2", { text: "Invite the bot" }), inv,
           el("p", { class: "faint", text: "After inviting the bot, come back here. The list refreshes by itself." }),
           appBanner());
-      }).catch(function (e) { show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: e.message }))); });
+      }).catch(function (e) {
+        if (page !== pageGen) return;
+        show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: e.message })));
+      });
     };
     go(false);
-    window.onfocus = function () { if (location.pathname === "/dashboard") go(true); };
+    window.onfocus = function () { if (location.pathname === "/dashboard" && page === pageGen) go(true); };
   }
 
   // ------------------------------------------------------------ one server
   function server(gid) {
     window.onfocus = null;
+    var page = pageGen;
     show(el("p", { class: "muted center pad", text: "Loading the server…" }));
     api("GET", "/api/guilds/" + gid).then(function (g) {
+      if (page !== pageGen) return;
       var state = { tab: "emojis", q: "" };
       var bar = function (label, used, limit) {
         var pct = Math.min(100, Math.round(used * 100 / Math.max(1, limit)));
@@ -308,14 +319,18 @@
         if (state.tab === "emojis" || state.tab === "stickers") head.appendChild(search);
         if (addCard) addCard.hidden = state.tab !== "emojis";
       };
+      var drawGen = 0;                     // a late History / Settings answer for a section you left is ignored
       var draw = function () {
+        var mine = ++drawGen;
+        var current = function () { return mine === drawGen && page === pageGen; };
         clear(listBox);
         listBox.className = state.tab === "emojis" || state.tab === "stickers" ? "grid" : "";
         if (state.tab === "browse") { browser(listBox, gid, function () { reload(true); }); return; }
-        if (state.tab === "settings") { settingsView(listBox, gid); return; }
+        if (state.tab === "settings") { settingsView(listBox, gid, current); return; }
         if (state.tab === "history") {
           listBox.appendChild(el("p", { class: "muted", text: "Loading…" }));
           api("GET", "/api/guilds/" + gid + "/history").then(function (h) {
+            if (!current()) return;
             clear(listBox);
             if (!h.items.length) { listBox.appendChild(el("div", { class: "empty", text: "Nothing added with Emotes Downloader yet." })); return; }
             var t = el("table", { class: "hist card" });
@@ -328,7 +343,7 @@
                 el("td", { class: "faint", text: r.ok ? new Date(r.created_at).toLocaleString() : (r.error || "") })));
             });
             listBox.appendChild(t);
-          }).catch(function (e) { clear(listBox); listBox.appendChild(el("p", { class: "bad", text: e.message })); });
+          }).catch(function (e) { if (!current()) return; clear(listBox); listBox.appendChild(el("p", { class: "bad", text: e.message })); });
           return;
         }
         var items = state.tab === "emojis" ? g.emojis : g.stickers;
@@ -384,6 +399,7 @@
         el("div", { class: "srv" }, side,
           el("div", { class: "srvmain" }, bars, addCard, head, listBox)));
     }).catch(function (e) {
+      if (page !== pageGen) return;
       show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: e.message }),
         el("a", { href: "/dashboard", "data-nav": true, class: "btn ghost" }, "← All servers")));
     });
@@ -518,9 +534,12 @@
   }
 
   // ------------------------------------------------------------ server settings (Manage Server / admins)
-  function settingsView(box, gid) {
+  // current(): false once you've switched to another section (the answer is then ignored)
+  function settingsView(box, gid, current) {
+    current = current || function () { return true; };
     box.appendChild(el("p", { class: "muted", text: "Loading settings…" }));
     api("GET", "/api/guilds/" + gid + "/settings").then(function (d) {
+      if (!current()) return;
       clear(box);
       var s = d.settings;
       var picked = { ch: new Set(s.allowed_channels), roles: new Set(s.allowed_roles) };
@@ -572,7 +591,7 @@
         api("PUT", "/api/guilds/" + gid + "/settings", {
           allowed_channels: Array.from(picked.ch), allowed_roles: Array.from(picked.roles),
           log_channel: logSel.value || null, log_enabled: logOn.checked && !!logSel.value,
-        }).then(function () { toast("Settings saved. They apply right away."); clear(box); settingsView(box, gid); })
+        }).then(function () { toast("Settings saved. They apply right away."); if (!current()) return; clear(box); settingsView(box, gid, current); })
           .catch(function (e) { toast(e.message, true); save.disabled = false; save.textContent = "Save settings"; });
       } }, "Save settings");
       box.appendChild(el("div", { class: "settings" },
@@ -591,7 +610,7 @@
           el("p", { class: "notice", text: "The bot needs “View Audit Log” in the server, and “Send Messages” and “Embed Links” in the log channel." }),
           warns)));
       box.appendChild(el("div", { class: "row end" }, save));
-    }).catch(function (e) { clear(box); box.appendChild(el("p", { class: "bad", text: e.message })); });
+    }).catch(function (e) { if (!current()) return; clear(box); box.appendChild(el("p", { class: "bad", text: e.message })); });
   }
 
   // ------------------------------------------------------------ /export: ZIP of every emote or sticker
@@ -650,9 +669,15 @@
           };
           if (!direct) return viaProxy();
           return fetch(it.url, { mode: "cors", credentials: "omit" }).then(function (r) {
-            if (!r.ok) throw new Error("HTTP " + r.status);
+            if (!r.ok) { var e = new Error("HTTP " + r.status); e.http = true; throw e; }
             return r.blob();
-          }).catch(function () { direct = false; return viaProxy(); });   // CORS blocked: use our small proxy
+          }, function () {
+            direct = false;          // the browser blocked it (CORS / network): use our small proxy from now on
+            return viaProxy();
+          }).catch(function (e) {
+            if (e && e.http) return viaProxy();   // one file Discord didn't send: try it once via the proxy, keep the rest direct
+            throw e;
+          });
         };
         var worker = function () {
           if (i >= d.items.length) return Promise.resolve();

@@ -288,7 +288,10 @@ async function authorize(env, guildId, userId, need) {
     if (r.status !== 200) throw discordError(r);
     return { id: r.data.id, name: r.data.name, icon: r.data.icon, owner_id: r.data.owner_id, roles: r.data.roles };
   });
-  if (guild.missing) fail(404, "The bot isn't in this server. Invite it first.", { code: "bot_not_in" });
+  if (guild.missing) {
+    await forgetCache(`guild-${guildId}`);        // so it works right after the bot is invited
+    fail(404, "The bot isn't in this server. Invite it first.", { code: "bot_not_in" });
+  }
   const m = await discord(env, "GET", `/guilds/${guildId}/members/${userId}`, { bot: true });   // live, every time
   if (m.status === 404) fail(403, "You're not in this server.", { code: "not_member" });
   if (m.status !== 200) throw discordError(m);
@@ -520,6 +523,9 @@ async function redeem(req, env) {
 
 async function logout(req, env) {
   const s = await getSession(req, env);
+  if (s && s.viaCookie && req.headers.get("origin") !== new URL(req.url).origin) {
+    fail(403, "Blocked: this request didn't come from the dashboard.");
+  }
   if (s) {
     try {
       const access = await unseal(env, s.access_enc);
@@ -531,9 +537,6 @@ async function logout(req, env) {
     await forgetCache(`user-guilds-${s.user_id}`);
   }
   const clear = "ed_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax";
-  if (req.method === "GET") {
-    return new Response(null, { status: 302, headers: { location: "/", "set-cookie": clear } });
-  }
   return json({ ok: true }, 200, { "set-cookie": clear });
 }
 
@@ -1084,7 +1087,7 @@ async function route(req, env, ctx, audit) {
   if (M === "GET" && p === "/auth/app") return loginApp(req, env);
   if (M === "GET" && p === "/auth/callback") return callback(req, env);
   if (M === "POST" && p === "/auth/redeem") return redeem(req, env);
-  if ((M === "POST" || M === "GET") && p === "/logout") return logout(req, env);
+  if (M === "POST" && p === "/logout") return logout(req, env);
 
   if (p === "/api/config" && M === "GET") {
     return json({ client_id: env.DISCORD_CLIENT_ID, invite: inviteUrl(env), upload_limit_per_hour: UPLOADS_PER_HOUR });
