@@ -45,16 +45,14 @@ export async function cutWithImages(images, bytes, { cols, rows, animated, limit
     const out = new Uint8Array(await res.response().arrayBuffer());
     return { bytes: out, size };
   };
-  // All pieces at full size in parallel; only the ones that are too big are made again smaller.
-  let pieces = await Promise.all(Array.from({ length: count }, (_, i) => one(i, PIECE_SIZES[0])));
-  for (const size of PIECE_SIZES.slice(1)) {
-    const big = pieces.map((p, i) => (p.bytes.length > limit ? i : -1)).filter((i) => i >= 0);
-    if (!big.length) break;
-    const redone = await Promise.all(big.map((i) => one(i, size)));
-    big.forEach((i, k) => { pieces[i] = redone[k]; });
+  // Every piece of one emote must be the same size, or the cut emote looks broken (before, only the piece
+  // that was over 256 KB was made smaller, so you got e.g. a 128 px left half next to a 96 px right half).
+  // So: all pieces at 128 px; if any is too big, all of them again at 96 px, then 64 px.
+  for (const size of PIECE_SIZES) {
+    const pieces = await Promise.all(Array.from({ length: count }, (_, i) => one(i, size)));
+    if (pieces.every((p) => p.bytes.length <= limit)) return pieces;
   }
-  if (pieces.some((p) => p.bytes.length > limit)) throw new Error("A piece is still too big");
-  return pieces;
+  throw new Error("Even at 64 px a piece is over 256 KB");
 }
 
 // One emote that is too big for 256 KB: make it smaller instead of failing.

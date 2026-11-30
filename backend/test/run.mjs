@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { pollAuditLogs } from "../src/audit.js";
+import { cutWithImages } from "../src/pieces.js";
 
 const BACK = fileURLToPath(new URL("..", import.meta.url));
 const FAKE = "http://127.0.0.1:8788";
@@ -215,6 +216,22 @@ try {
   check("7TV search: animated filter", r.data.items[0].pieces === 3 || r.data.items.every((e) => e.preview.endsWith("/2x.webp")), JSON.stringify(r.data.items[0]));
   r = await fetch(`${W}/api/7tv/search?q=x`);
   check("7TV search needs a login", r.status === 401);
+
+  // --- cutting: all pieces of one emote come out the same size (fake Images binding, no Worker)
+  {
+    // piece 2 is too big at 128 px, everything fits at 96 px
+    const fakeImages = { input: () => {
+      let size = 0, left = 0;
+      const h = {
+        transform: (o) => { if (o.height) size = o.height; if (o.trim) left = o.trim.left; return h; },
+        output: async () => ({ response: () => new Response(new Uint8Array(size === 128 && left > 0 ? 300 * 1024 : 100 * 1024)) }),
+      };
+      return h;
+    } };
+    const pieces = await cutWithImages(fakeImages, new Uint8Array(10), { cols: 2, rows: 1, animated: true, limit: 256 * 1024 });
+    check("cut: one piece too big makes every piece smaller (same size)", pieces.length === 2 && pieces.every((p) => p.size === 96),
+      JSON.stringify(pieces.map((p) => p.size)));
+  }
 
   // --- busy server: more audit log entries than the cron can read in one run (fake DB + API, no Worker)
   {
