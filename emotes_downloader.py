@@ -39,7 +39,7 @@ except ImportError:  # pragma: no cover
     print("Pillow is missing. Install it with:  python -m pip install pillow")
     sys.exit(1)
 
-__version__ = "1.14.0"
+__version__ = "1.14.1"
 UA = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) emotes-downloader/{__version__}"
 GITHUB_REPO = "ISdook/emotes-downloader"
 PORTABLE_ASSET = "Emotes-Downloader-Portable.exe"
@@ -3590,25 +3590,82 @@ def run_gui(start_hidden=False):
                 self.say(f"Couldn't open {p}: {e}", "err")
 
         # ================= dialogs =================
-        def dialog(self, title, w=520, h=440):
+        def dialog(self, title, w=520, h=440, resizable=False, parent=None):
+            cur_grab = None
+            try:
+                cur_grab = self.root.grab_current()
+            except Exception:
+                pass
+            if cur_grab is not None and cur_grab is not self.root:
+                try:
+                    if not (cur_grab.winfo_exists() and cur_grab.winfo_viewable() and cur_grab.state() != "withdrawn"):
+                        cur_grab = None
+                except Exception:
+                    cur_grab = None
+            else:
+                cur_grab = None
+            if cur_grab is None and parent is None:
+                sw = getattr(self, "settings_win", None)
+                try:
+                    if (sw is not None and sw.winfo_exists() and sw.winfo_viewable()
+                            and sw.state() != "withdrawn" and not getattr(sw, "_hidden", False)):
+                        cur_grab = sw
+                except Exception:
+                    pass
+            owner = parent or cur_grab or self.root
             top = ctk.CTkToplevel(self.root)
             top.title(title)
             top.configure(fg_color=C["bg"])
-            top.resizable(False, False)
-            self.root.update_idletasks()
-            x = self.root.winfo_rootx() + (self.root.winfo_width() - w) // 2
-            y = self.root.winfo_rooty() + (self.root.winfo_height() - h) // 3
+            if not resizable:
+                # Call resizable() at most once (and never on resizable dialogs like Log): in CustomTkinter 6
+                # on Windows, two resizable() calls schedule overlapping _windows_set_titlebar_color timers
+                # whose internal update() leaves the window withdrawn while grab_set() still locks the app.
+                top.resizable(False, False)
+            anchor = owner if (owner is not self.root and owner.winfo_exists() and owner.winfo_viewable()
+                               and owner.winfo_width() > 1) else self.root
+            anchor.update_idletasks()
+            x = anchor.winfo_rootx() + (anchor.winfo_width() - w) // 2
+            y = anchor.winfo_rooty() + (anchor.winfo_height() - h) // 3
             top.geometry(f"{w}x{h}+{max(0, x)}+{max(0, y)}")
-            top.transient(self.root)
+            top.transient(owner)
             set_icon(top)
-            top.after(150, top.lift)
+            top.after(150, lambda: top.winfo_exists() and not getattr(top, "_hidden", False) and top.lift())
 
-            def grab():
+            def grab(tries=0):
                 try:
+                    if not top.winfo_exists() or getattr(top, "_hidden", False):
+                        return
+                    if getattr(top, "_windows_set_titlebar_color_called", False) and tries < 5:
+                        top.after(40, lambda: grab(tries + 1))
+                        return
+                    if not top.winfo_viewable() or top.state() == "withdrawn":
+                        return
+                    if cur_grab is not None and cur_grab is not top and cur_grab.winfo_exists():
+                        try:
+                            cur_grab.grab_release()
+                        except Exception:
+                            pass
+                    top.lift()
                     top.grab_set()
                 except Exception:
                     pass
             top.after(200, grab)
+            if cur_grab is not None:
+                def restore_grab(e):
+                    if e.widget is not top:
+                        return
+
+                    def _restore():
+                        try:
+                            if (cur_grab.winfo_exists() and cur_grab.winfo_viewable()
+                                    and cur_grab.state() != "withdrawn"
+                                    and not getattr(cur_grab, "_hidden", False)):
+                                cur_grab.lift()
+                                cur_grab.grab_set()
+                        except Exception:
+                            pass
+                    self.root.after(20, _restore)
+                top.bind("<Destroy>", restore_grab, add="+")
             top.grid_columnconfigure(0, weight=1)
             return top
 
@@ -3671,12 +3728,13 @@ def run_gui(start_hidden=False):
 
         def show_log(self, view="This session"):
             if getattr(self, "log_win", None) is not None and self.log_win.winfo_exists():
+                if self.log_win.state() == "withdrawn":
+                    self.log_win.deiconify()
                 self.log_win.lift()
                 self.log_win._set_view(view)
                 return
-            top = self.dialog("Log", 720, 560)
+            top = self.dialog("Log", 720, 560, resizable=True)
             self.log_win = top
-            top.resizable(True, True)
             top.minsize(560, 400)
             top.grid_rowconfigure(3, weight=1)
             self.label(top, "Log", 18, bold=True, anchor="w").grid(row=0, column=0, sticky="ew", padx=24, pady=(22, 2))
@@ -3840,6 +3898,7 @@ def run_gui(start_hidden=False):
                     return False
 
             def hide():
+                top._hidden = True
                 try:
                     top.grab_release()
                 except Exception:
@@ -4139,6 +4198,7 @@ def run_gui(start_hidden=False):
                 navs[name] = b_
 
             def reopen(page_=None):
+                top._hidden = False
                 # Pages show live state (login, update status, save folder): build them fresh on reopen.
                 for n_ in list(built):
                     f = built.pop(n_)
@@ -4155,7 +4215,9 @@ def run_gui(start_hidden=False):
                 top.deiconify()
                 top.lift()
                 go(page_ if page_ in pages else "General")
-                top.after(200, lambda: alive() and top.winfo_viewable() and top.grab_set())
+                top.after(200, lambda: alive() and not getattr(top, "_hidden", False)
+                          and top.winfo_viewable() and top.state() != "withdrawn"
+                          and self.root.grab_current() in (None, top) and top.grab_set())
             top._reopen = reopen
             go(page if page in pages else "General")
 

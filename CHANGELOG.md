@@ -2,6 +2,9 @@
 
 Every release gets an entry here. The release build fails without one, and the text becomes the GitHub release notes and the app's "What's new" window.
 
+## v1.14.1 — 2026-11-30
+- **Fixed: opening the Log froze the app on Windows.** Pressing **Log** or **Show** next to **Error log** in Settings → About could open the Log window hidden while locking clicks, so the app looked frozen. The Log window now opens visibly on top and works properly from both the main window and Settings
+
 ## v1.14.0 — 2026-11-30
 - **New: Start minimized** in Settings → General. The app opens in the tray without showing the window
 - **Fixed: Settings could freeze or break**

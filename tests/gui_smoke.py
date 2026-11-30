@@ -53,9 +53,22 @@ def mainloop(self, *a, **k):
         at(lambda: None, 600)            # Windows shows a new window a few hundred ms later: wait for it
         for page in ["Saving", "Discord", "Updates", "About", "General", "Saving"]:
             at(lambda p=page: btn(app.settings_win, p).invoke(), 120)
+        if k == 0:
+            at(lambda: btn(app.settings_win, "About").invoke(), 150)
+            at(lambda: [w for w in walk(app.settings_win)
+                        if isinstance(w, ctk.CTkButton) and w.cget("text").strip() == "Show" and w.winfo_ismapped()][-1].invoke(), 150)
+            at(lambda: None, 400)
+            def check_log_from_settings():
+                assert app.log_win.winfo_viewable() and app.log_win.state() != "withdrawn", f"log_win hidden: {app.log_win.state()}"
+                app.log_win.destroy()
+            at(check_log_from_settings, 150)
         at(lambda: btn(app.settings_win, "Done").invoke())
         at(lambda: app.show_log())
-        at(lambda: app.log_win.destroy())
+        at(lambda: None, 400)
+        def check_log():
+            assert app.log_win.winfo_viewable() and app.log_win.state() != "withdrawn", f"log_win hidden: {app.log_win.state()}"
+            app.log_win.destroy()
+        at(check_log, 150)
     at(lambda: res.update(b1=nbinds(self)))
     at(lambda: app.open_settings("About"))
     at(lambda: btn(app.settings_win, "Reset").invoke())
