@@ -84,7 +84,7 @@ const server = http.createServer(async (req, res) => {
 
   // --- 7TV
   if ((m = /^\/v3\/emotes\/([0-9A-Za-z]{24,26})$/.exec(p))) {
-    if (m[1].startsWith("01AWIDE")) {               // animated wide emote (local Images can't cut GIFs)
+    if (m[1].startsWith("01AWIDE") || m[1].startsWith("01BWIDE")) {   // animated wide emote (01BWIDE: broken file)
       return send(res, 200, { id: m[1], name: "uuh", animated: true,
         host: { url: `http://127.0.0.1:${PORT}/cdn/${m[1]}`, files: [
           { name: "4x.gif", format: "GIF", width: 228, height: 128, size: GIF.length },
@@ -97,6 +97,7 @@ const server = http.createServer(async (req, res) => {
         { name: "1x.png", format: "PNG", width: wide ? 96 : 32, height: wide ? 28 : 32, size: PNG.length }] } });
   }
   if (p.startsWith("/cdn/01AWIDE")) return send(res, 200, GIF, "image/gif");
+  if (p.startsWith("/cdn/01BWIDE")) return send(res, 200, Buffer.from("this is not a picture"), "image/gif");
   if (p.startsWith("/cdn/")) return send(res, 200, PNG, "image/png");
   if (p === "/v3/gql") {
     const q = JSON.parse(body).variables;
