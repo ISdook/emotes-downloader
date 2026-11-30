@@ -139,11 +139,14 @@ Open **Settings → Discord** (or press **Discord settings** under **Send to Dis
 
 You don't even need the app for quick ones:
 - **Website:** [emotes-downloader.isdook.workers.dev](https://emotes-downloader.isdook.workers.dev). Log in with Discord, pick a server, paste a 7TV link or drop image files. You can also see all the server's emojis and free slots, rename or delete emojis, and see who added what.
-  - **Browse 7TV**: search 7TV, sort by Trending, Popular or New, show only animated or still emotes, and press **Add to server**. Keep the 7TV name or type your own, and cut wide emotes into pieces.
+  - **Browse 7TV**: search 7TV, sort by Trending, Popular or New, show only animated or still emotes, and press **Add to server** or **Add as sticker**. Keep the 7TV name or type your own, and cut wide emotes into pieces.
+  - **Fit**: choose how the emote fills its square(s), with the same names as the app. **Fill** (default) only stretches a little, **Stretch** always stretches, **Bars** adds see-through bars so nothing is cut off, and **Crop** trims the edges.
+  - **Stickers**: paste a 7TV link to make it a 320 × 320 sticker (made smaller if it's over 512 KB), or drop your own pictures. Still pictures are made 320 × 320 with your fit; GIFs and animated PNGs are added as they are (512 KB max).
+  - **Download all (.zip)** (Administrator or Manage Expressions): on the Emojis and Stickers pages. Emotes and stickers come in separate ZIPs.
   - **Settings** (Administrator or Manage Server): pick the **channels** where bot commands work and the **roles** that may use them, and a **log channel**. The log gets a message for every emote or sticker that is added, deleted or renamed, with who did it and when. Changes made in Discord itself show up within about a minute.
 - **In Discord:**
-  - `/emote add` with a 7TV link (you need Manage Expressions or Create Expressions). The name is optional: leave it empty and the bot uses the emote's name from 7TV.
-  - `/emote zip` and `/sticker zip` (Administrator or Manage Expressions): you get a private download link (15 minutes) for a ZIP of every emote or sticker in the server. The ZIP is made in your browser.
+  - `/emote add` with a 7TV link (you need Manage Expressions or Create Expressions). The emote keeps its name from 7TV. Add `fit:` to pick **Fill**, **Stretch**, **Bars** or **Crop**.
+  - `/emote zip` and `/sticker zip` (Administrator or Manage Expressions): you get a private download link (5 minutes) for a ZIP of every emote or sticker in the server. The ZIP is made in your browser. To keep the bot fast when many people download at once, a server's list is shared for 5 minutes, so an emote added in the last few minutes may not be in the ZIP yet.
 
 Wide emotes: on the website they're cut into pieces by themselves, and with `/emote add` add `cut:True`. KEKW becomes `:KEKW1: :KEKW2: :KEKW3: :KEKW4:`. Type the pieces together, with no spaces, to show the whole emote. Each piece needs a free emoji slot.
 

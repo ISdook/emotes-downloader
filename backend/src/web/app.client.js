@@ -97,6 +97,98 @@
       el("span", { class: "btn" }, "Get the desktop app ↗"));
   }
 
+  // "Sponsored" spot on the server page: the desktop app is the easier way to add emotes.
+  function sponsorCard() {
+    var hidden = false;
+    try { hidden = sessionStorage.getItem("hideSponsor") === "1"; } catch (e) { /* storage blocked */ }
+    if (hidden) return null;
+    var card = el("div", { class: "sponsor" });
+    var close = el("button", { class: "x", title: "Hide for now", "aria-label": "Hide", onclick: function () {
+      try { sessionStorage.setItem("hideSponsor", "1"); } catch (e) { /* storage blocked */ }
+      card.remove();
+    } }, "×");
+    card.appendChild(el("span", { class: "tag", text: "Sponsored" }));
+    card.appendChild(el("img", { src: "/icon.png", alt: "", width: "52", height: "52" }));
+    card.appendChild(el("div", { class: "grow" },
+      el("div", { class: "t", text: "Adding emotes is easier in the Emotes Downloader app" }),
+      el("div", { class: "d", text: "Free for Windows. Pick many emotes and send them all at once, shrink any GIF or video to fit, "
+        + "preview the cut before you add it, and make stickers that always fit 512 KB." })));
+    card.appendChild(el("a", { class: "btn", href: APP_URL + "/releases/latest", target: "_blank", rel: "noopener" }, "Get the app ↗"));
+    card.appendChild(close);
+    return card;
+  }
+
+  // Fill / Stretch / Bars / Crop, the same names as the desktop app.
+  var FIT = "fill";
+  try { FIT = localStorage.getItem("fit") || "fill"; } catch (e) { /* storage blocked */ }
+  var FIT_HELP = {
+    fill: "Fills the square(s). Only stretches a little; a shape further off gets see-through bars.",
+    stretch: "Always stretched to fill every square.",
+    bars: "Nothing is cut off. Empty space becomes see-through.",
+    crop: "Fills every square by trimming the edges.",
+  };
+  function fitSelect(onchange) {
+    var sel = el("select", { "aria-label": "Fit", title: "How the emote fills its square(s)" },
+      el("option", { value: "fill" }, "Fit: Fill"), el("option", { value: "stretch" }, "Fit: Stretch"),
+      el("option", { value: "bars" }, "Fit: Bars"), el("option", { value: "crop" }, "Fit: Crop"));
+    sel.value = FIT_HELP[FIT] ? FIT : "fill";
+    sel.addEventListener("change", function () {
+      FIT = sel.value;
+      try { localStorage.setItem("fit", FIT); } catch (e) { /* storage blocked */ }
+      if (onchange) onchange();
+    });
+    return sel;
+  }
+
+  // Admins: a ZIP of every emote or sticker (the same page as /emote zip and /sticker zip, opened in a new tab).
+  function downloadZip(gid, type, btn) {
+    var tab = window.open("", "_blank");            // opened now, while the click still counts, so it isn't blocked
+    if (btn) { btn.disabled = true; }
+    api("POST", "/api/guilds/" + gid + "/export-link", { type: type }).then(function (r) {
+      if (tab) { tab.opener = null; tab.location.href = r.url; } else { navTo(r.url); }
+    }).catch(function (e) {
+      if (tab) tab.close();
+      toast(e.message, true);
+    }).then(function () { if (btn) btn.disabled = false; });
+  }
+
+  // A still picture made into an exact square in the browser (stickers: 320 x 320 PNG), with the chosen fit.
+  // Nothing heavy runs on the server.
+  function squareImage(file, size, fit) {
+    return new Promise(function (ok, bad) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var w = img.naturalWidth || 1, h = img.naturalHeight || 1;
+        var mode = fit === "fill" ? (w / h >= 0.87 && w / h <= 1.15 ? "stretch" : "bars") : fit;
+        var c = document.createElement("canvas");
+        c.width = size; c.height = size;
+        var x = c.getContext("2d");
+        x.imageSmoothingQuality = "high";
+        if (mode === "stretch") {
+          x.drawImage(img, 0, 0, size, size);
+        } else {
+          var sc = mode === "crop" ? Math.max(size / w, size / h) : Math.min(size / w, size / h);
+          var nw = w * sc, nh = h * sc;
+          x.drawImage(img, (size - nw) / 2, (size - nh) / 2, nw, nh);
+        }
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) { b ? ok(b) : bad(new Error("Couldn't read this picture.")); }, "image/png");
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); bad(new Error("Couldn't read this picture.")); };
+      img.src = url;
+    });
+  }
+  function readSize(file) {
+    return new Promise(function (ok) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () { URL.revokeObjectURL(url); ok({ w: img.naturalWidth, h: img.naturalHeight }); };
+      img.onerror = function () { URL.revokeObjectURL(url); ok(null); };
+      img.src = url;
+    });
+  }
+
   function renderNav() {
     clear(nav);
     nav.appendChild(el("a", { href: APP_URL, target: "_blank", rel: "noopener", class: "btn ghost small navapp",
@@ -153,9 +245,9 @@
       el("h2", { class: "section-title", text: "What you can do" }),
       el("section", { class: "features" },
         feat("Browse 7TV", "Search, sort and add 7TV emotes right from your server's page. Wide emotes are cut into pieces like :KEKW1: :KEKW2:."),
-        feat("/emote add in Discord", "Paste a 7TV link in any channel. The name is optional, and cut:True cuts wide emotes into pieces."),
-        feat("Download everything", "/emote zip and /sticker zip give you a private link to a ZIP of all your server's emotes or stickers."),
-        feat("Manage emojis", "See every emoji and sticker and your free slots, then rename or delete them in one place."),
+        feat("/emote add in Discord", "Paste a 7TV link in any channel. It keeps the 7TV name, cut:True cuts wide emotes into pieces, and fit: picks Fill, Stretch, Bars or Crop."),
+        feat("Download everything", "Admins get a ZIP of all the server's emotes or stickers, from the dashboard or with /emote zip and /sticker zip."),
+        feat("Emojis and stickers", "Add stickers from 7TV or your own pictures, see your free slots, and rename or delete in one place."),
         feat("Server settings", "Pick which channels and roles can use the bot, and a log channel that shows every emote and sticker change."),
         feat("Only your servers", "You only see servers where you can add emojis. Nobody else sees yours.")),
       appBanner());
@@ -240,11 +332,15 @@
       var link = el("input", { type: "text", placeholder: "Paste a 7TV emote link, e.g. https://7tv.app/emotes/…" });
       var nameIn = el("input", { type: "text", placeholder: "Name (empty = 7TV name)", maxlength: "32" });
       var cutBox = el("input", { type: "checkbox", checked: true });
-      var cutRow = el("label", { class: "check" }, cutBox, " Cut wide emotes into pieces (:name1: :name2: …)");
+      var fitHelp = el("span", { class: "faint small-text" });
+      var fitSel = fitSelect(function () { fitHelp.textContent = FIT_HELP[fitSel.value]; });
+      fitHelp.textContent = FIT_HELP[fitSel.value];
+      var cutRow = el("div", { class: "row optrow" },
+        el("label", { class: "check" }, cutBox, " Cut wide emotes into pieces (:name1: :name2: …)"), fitSel, fitHelp);
       var addBtn = el("button", { class: "btn", onclick: function () {
         if (!link.value.trim()) { link.focus(); return; }
         addBtn.disabled = true; addBtn.textContent = "Adding…";
-        api("POST", "/api/guilds/" + gid + "/7tv", { link: link.value.trim(), name: nameIn.value.trim() || undefined, cut: cutBox.checked })
+        api("POST", "/api/guilds/" + gid + "/7tv", { link: link.value.trim(), name: nameIn.value.trim() || undefined, cut: cutBox.checked, fit: fitSel.value })
           .then(function (r) {
             var names = (r.emojis || [r.emoji]).map(function (e) { return ":" + e.name + ":"; });
             if (r.pieces > 1) {
@@ -283,6 +379,70 @@
       ["dragleave", "drop"].forEach(function (t) { drop.addEventListener(t, function (e) { e.preventDefault(); drop.classList.remove("over"); }); });
       drop.addEventListener("drop", function (e) { upload(e.dataTransfer.files); });
 
+      // ---- add stickers: a 7TV emote (made 320 x 320 by the server) or your own files
+      var sResult = el("div", { class: "result" });
+      var sLine = function (ok, text) {
+        sResult.insertBefore(el("div", { class: ok ? "good" : "bad", text: (ok ? "✓ " : "✗ ") + text }), sResult.firstChild);
+      };
+      var sLink = el("input", { type: "text", placeholder: "Paste a 7TV emote link to make it a sticker" });
+      var sName = el("input", { type: "text", placeholder: "Name (empty = 7TV name)", maxlength: "30" });
+      var sFitHelp = el("span", { class: "faint small-text" });
+      var sFit = fitSelect(function () { sFitHelp.textContent = FIT_HELP[sFit.value]; });
+      sFitHelp.textContent = FIT_HELP[sFit.value];
+      var sBtn = el("button", { class: "btn", onclick: function () {
+        if (!sLink.value.trim()) { sLink.focus(); return; }
+        sBtn.disabled = true; sBtn.textContent = "Adding…";
+        api("POST", "/api/guilds/" + gid + "/7tv", { as: "sticker", link: sLink.value.trim(), name: sName.value.trim() || undefined, fit: sFit.value })
+          .then(function (r) {
+            sLine(true, "Added the sticker " + r.sticker.name + (r.size && r.size < 320 ? " (" + r.size + " px, to fit 512 KB)" : ""));
+            sLink.value = ""; sName.value = ""; reload();
+          })
+          .catch(function (e) { sLine(false, e.message); })
+          .then(function () { sBtn.disabled = false; sBtn.textContent = "Add sticker"; });
+      } }, "Add sticker");
+      sLink.addEventListener("keydown", function (e) { if (e.key === "Enter") sBtn.click(); });
+      var sFileIn = el("input", { type: "file", accept: "image/png,image/apng,image/gif,image/jpeg,image/webp", multiple: true, hidden: true });
+      var sDrop = el("div", { class: "drop", onclick: function () { sFileIn.click(); } },
+        "Or drop your own pictures here. Still pictures are made 320 × 320 with the fit above. GIFs and animated PNGs are added as they are (512 KB max).");
+      var sendSticker = function (blob, name, fileName) {
+        var fd = new FormData();
+        fd.append("name", name);
+        fd.append("file", blob, fileName);
+        return api("POST", "/api/guilds/" + gid + "/stickers", fd, true);
+      };
+      var sUpload = function (files) {
+        Array.prototype.forEach.call(files, function (f) {
+          var name = f.name.replace(/\.[^.]+$/, "").replace(/\s+/g, " ").trim().slice(0, 30);
+          if (name.length < 2) name = (name + "_sticker").slice(0, 30);
+          var type = (f.type || "").toLowerCase();
+          var job;
+          if (type === "image/gif" || type === "image/apng") {
+            if (f.size > 512 * 1024) { sLine(false, f.name + " is " + Math.round(f.size / 1024) + " KB. Animated stickers must be 512 KB or smaller. The desktop app can shrink it."); return; }
+            job = sendSticker(f, name, f.name);
+          } else if (type === "image/png" || type === "image/jpeg" || type === "image/webp") {
+            // A PNG that is already 320 x 320 and small enough is sent as it is (keeps an animated PNG moving).
+            job = readSize(f).then(function (sz) {
+              if (type === "image/png" && sz && sz.w === 320 && sz.h === 320 && f.size <= 512 * 1024) return sendSticker(f, name, f.name);
+              return squareImage(f, 320, sFit.value).then(function (b) {
+                if (b.size > 512 * 1024) throw new Error("It's still " + Math.round(b.size / 1024) + " KB at 320 × 320. Stickers must be 512 KB or smaller.");
+                return sendSticker(b, name, name.replace(/[^\w-]+/g, "_") + ".png");
+              });
+            });
+          } else {
+            sLine(false, f.name + ": stickers can be PNG, APNG, GIF, JPEG or WebP pictures."); return;
+          }
+          job.then(function (r) { sLine(true, "Added the sticker " + r.sticker.name); reload(); })
+            .catch(function (e) { sLine(false, name + ": " + e.message); });
+        });
+      };
+      sFileIn.addEventListener("change", function () { sUpload(sFileIn.files); sFileIn.value = ""; });
+      ["dragenter", "dragover"].forEach(function (t) { sDrop.addEventListener(t, function (e) { e.preventDefault(); sDrop.classList.add("over"); }); });
+      ["dragleave", "drop"].forEach(function (t) { sDrop.addEventListener(t, function (e) { e.preventDefault(); sDrop.classList.remove("over"); }); });
+      sDrop.addEventListener("drop", function (e) { sUpload(e.dataTransfer.files); });
+      var stickerCard = el("div", null, el("h2", { text: "Add stickers" }),
+        el("div", { class: "card" }, el("div", { class: "addrow" }, sLink, sName, sBtn),
+          el("div", { class: "row optrow" }, sFit, sFitHelp), sDrop, sFileIn, sResult));
+
       var listBox = el("div", { class: "grid" });
       var search = el("input", { type: "search", placeholder: "Search…", oninput: function () { state.q = search.value.toLowerCase(); draw(); } });
       // The server's menu: a sidebar on the left, Settings first so it's easy to find.
@@ -316,8 +476,19 @@
         clear(head);
         head.appendChild(el("h2", { text: TITLES[state.tab] || "" }));
         head.appendChild(el("span", { class: "grow" }));
-        if (state.tab === "emojis" || state.tab === "stickers") head.appendChild(search);
+        if (state.tab === "emojis" || state.tab === "stickers") {
+          head.appendChild(search);
+          var isE = state.tab === "emojis";
+          var n = isE ? g.emojis.length : g.stickers.length;
+          if (g.can_manage && n) {
+            var zb = el("button", { class: "btn ghost small", title: "A ZIP of every " + (isE ? "emote (animated and still)" : "sticker") + " in this server" });
+            zb.textContent = "⬇ Download all (.zip)";
+            zb.addEventListener("click", function () { downloadZip(gid, isE ? "emotes" : "stickers", zb); });
+            head.appendChild(zb);
+          }
+        }
         if (addCard) addCard.hidden = state.tab !== "emojis";
+        if (stickerCard) stickerCard.hidden = state.tab !== "stickers";
       };
       var drawGen = 0;                     // a late History / Settings answer for a section you left is ignored
       var draw = function () {
@@ -352,7 +523,7 @@
         items.forEach(function (x) {
           var isE = state.tab === "emojis";
           var src = isE ? "https://cdn.discordapp.com/emojis/" + x.id + "." + (x.animated ? "gif" : "png") + "?size=96"
-                        : "https://media.discordapp.net/stickers/" + x.id + ".png?size=96";
+                        : "https://media.discordapp.net/stickers/" + x.id + "." + (x.format === 4 ? "gif" : "png") + "?size=160";
           var acts = g.can_manage ? el("div", { class: "acts" },
             el("button", { class: "btn ghost small", onclick: function () { rename(isE, x); } }, "Rename"),
             el("button", { class: "btn danger small", onclick: function () { remove(isE, x); } }, "Delete")) : null;
@@ -397,7 +568,7 @@
             el("div", { class: "muted", text: "Boost level " + g.tier + (g.can_manage ? "" : " · you can add emojis, but not rename or delete them") })),
           el("a", { href: "/dashboard", "data-nav": true, class: "btn ghost" }, "← All servers")),
         el("div", { class: "srv" }, side,
-          el("div", { class: "srvmain" }, bars, addCard, head, listBox)));
+          el("div", { class: "srvmain" }, bars, sponsorCard(), addCard, stickerCard, head, listBox)));
     }).catch(function (e) {
       if (page !== pageGen) return;
       show(el("div", { class: "card center pad" }, el("p", { class: "bad", text: e.message }),
@@ -492,6 +663,9 @@
     var dlg = el("dialog", { class: "dlg" });
     var nameIn = el("input", { type: "text", maxlength: "32", placeholder: auto });
     var cut = el("input", { type: "checkbox", checked: e.pieces > 1 });
+    var fitHelp = el("div", { class: "faint small-text" });
+    var fitSel = fitSelect(function () { fitHelp.textContent = FIT_HELP[fitSel.value]; });
+    fitHelp.textContent = FIT_HELP[fitSel.value];
     var namesLine = el("div", { class: "faint small-text" });
     var result = el("div", { class: "result" });
     var showNames = function () {
@@ -503,7 +677,7 @@
     cut.addEventListener("change", showNames);
     var addBtn = el("button", { class: "btn", onclick: function () {
       addBtn.disabled = true; addBtn.textContent = "Adding…";
-      api("POST", "/api/guilds/" + gid + "/7tv", { link: e.id, name: nameIn.value.trim() || undefined, cut: e.pieces > 1 && cut.checked })
+      api("POST", "/api/guilds/" + gid + "/7tv", { link: e.id, name: nameIn.value.trim() || undefined, cut: e.pieces > 1 && cut.checked, fit: fitSel.value })
         .then(function (r) {
           var names = (r.emojis || [r.emoji]).map(function (x) { return ":" + x.name + ":"; });
           result.appendChild(el("div", { class: "good", text: "✓ Added " + names.join(" ") + (r.pieces > 1 ? ". Type them together to show the whole emote." : "") }));
@@ -513,6 +687,16 @@
         })
         .catch(function (err) { result.appendChild(el("div", { class: "bad", text: "✗ " + err.message })); addBtn.disabled = false; addBtn.textContent = "Try again"; });
     } }, "Add to server");
+    var stBtn = el("button", { class: "btn ghost", title: "One 320 × 320 sticker (no pieces)", onclick: function () {
+      stBtn.disabled = true; stBtn.textContent = "Adding…";
+      var nm = nameIn.value.trim() || e.name;
+      api("POST", "/api/guilds/" + gid + "/7tv", { as: "sticker", link: e.id, name: nm.slice(0, 30), fit: fitSel.value })
+        .then(function (r) {
+          result.appendChild(el("div", { class: "good", text: "✓ Added the sticker " + r.sticker.name }));
+          stBtn.textContent = "Sticker added"; added && added();
+        })
+        .catch(function (err) { result.appendChild(el("div", { class: "bad", text: "✗ " + err.message })); stBtn.disabled = false; stBtn.textContent = "Add as sticker"; });
+    } }, "Add as sticker");
     dlg.appendChild(el("div", { class: "dlg-head" },
       el("img", { src: e.preview, alt: "" }),
       el("div", null, el("h3", { text: e.name }), el("div", { class: "muted small-text",
@@ -523,9 +707,12 @@
       dlg.appendChild(el("label", { class: "check" }, cut, " Cut into " + e.pieces + " pieces (wide emote, one emoji slot each)"));
     }
     dlg.appendChild(namesLine);
+    dlg.appendChild(el("label", { class: "lbl", text: "Fit" }));
+    dlg.appendChild(fitSel);
+    dlg.appendChild(fitHelp);
     dlg.appendChild(result);
     dlg.appendChild(el("div", { class: "row end" },
-      el("button", { class: "btn ghost", onclick: function () { dlg.close(); } }, "Close"), addBtn));
+      el("button", { class: "btn ghost", onclick: function () { dlg.close(); } }, "Close"), stBtn, addBtn));
     dlg.addEventListener("close", function () { dlg.remove(); });
     document.body.appendChild(dlg);
     showNames();
@@ -703,6 +890,7 @@
           fill.style.width = "100%";
           var ok = d.items.length - failed.length;
           sub.textContent = "Done: " + ok + " " + what + " in " + fileName + " (" + Math.max(1, Math.round(b.size / 1024)).toLocaleString("en-US") + " KB).";
+          if (d.list_age_seconds > 20) log.appendChild(el("div", { class: "faint", text: "The list is from " + Math.round(d.list_age_seconds / 60 + 0.4) + " min ago (it's shared for 5 minutes to keep the bot fast), so very new " + what + " may be missing." }));
           if (failed.length) log.appendChild(el("div", { class: "bad", text: "Couldn't download " + failed.length + ": " + failed.slice(0, 20).join(", ") + (failed.length > 20 ? " …" : "") }));
           again.hidden = false;
           save();
@@ -724,7 +912,7 @@
         P("When you log in with Discord we store your Discord user ID, name and avatar, and your Discord login tokens (encrypted). We use them only to show you your own servers and to check your permissions."),
         P("When you add, rename or delete an emoji or sticker with Emotes Downloader we keep a log (server ID, your user ID and name, the emoji name, when, and whether it worked) for 90 days, so server staff can see who added what."),
         P("Server settings made on the dashboard (allowed channels and roles, the log channel) are stored with the server ID until the bot is removed. If a server turns on the emote & sticker log, the bot reads that server's audit log for emoji and sticker changes and posts them in the chosen channel."),
-        P("Download links from /emote zip and /sticker zip expire after 15 minutes. The ZIP is made in your browser; the files aren't stored by us."),
+        P("Download links (from the dashboard, /emote zip and /sticker zip) expire after 5 minutes. The ZIP is made in your browser; the files aren't stored by us."),
         H("What we don't do"),
         P("We don't read messages, we don't sell or share your data, and we don't use cookies for tracking. The only cookie is your login."),
         H("Deleting your data"),

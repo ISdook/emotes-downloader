@@ -8,7 +8,7 @@ import crypto from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { pollAuditLogs } from "../src/audit.js";
-import { cutWithImages, MAX_IMAGE_JOBS } from "../src/pieces.js";
+import { cutWithImages, MAX_IMAGE_JOBS, cfFit, squareWithImages, STICKER_STEPS } from "../src/pieces.js";
 
 const BACK = fileURLToPath(new URL("..", import.meta.url));
 const FAKE = "http://127.0.0.1:8788";
@@ -86,9 +86,21 @@ try {
   r = await slash("creator", "emote", "add", [{ name: "link", value: "01NONAME000000000000000000" }]);
   w = await waitSent((m) => m.webhook === r.token);
   check("/emote add: name that cleans to nothing gets a safe fallback (emote)", w.hit && /:emote:/.test(w.hit.content), w.hit && w.hit.content);
-  r = await slash("creator", "emote", "add", [{ name: "link", value: "01WIDE00000000000000000000" }, { name: "cut", value: true }, { name: "name", value: "a_very_long_emote_name_that_goes_on_and_on" }]);
+  // name was removed from /emote add: an old client that still sends one gets the 7TV name
+  r = await slash("creator", "emote", "add", [{ name: "link", value: "01WIDE00000000000000000000" }, { name: "cut", value: true }, { name: "name", value: "ignored_name" }]);
   w = await waitSent((m) => m.webhook === r.token, 9000);
-  check("/emote add cut:True names pieces <name>1..4, cut to fit 32 chars", w.hit && /Added in 4 pieces: `:a_very_long_emote_name_that_goe1:`.*`:a_very_long_emote_name_that_goe4:`/.test(w.hit.content), w.hit && w.hit.content);
+  check("/emote add cut:True names pieces after the 7TV name (Oda_Meeting1..4), a sent name is ignored", w.hit && /Added in 4 pieces: `:Oda_Meeting1:`.*`:Oda_Meeting4:`/.test(w.hit.content) && !/ignored_name/.test(w.hit.content), w.hit && w.hit.content);
+  // fit: Crop / Stretch / Bars make one 128 x 128 square (Fill keeps 7TV's file)
+  r = await slash("creator", "emote", "add", [{ name: "link", value: "01WIDE00000000000000000000" }, { name: "fit", value: "crop" }]);
+  w = await waitSent((m) => m.webhook === r.token, 9000);
+  let le = (await fk("/_state")).lastEmoji;
+  check("/emote add fit:Crop adds one 128 x 128 PNG", w.hit && /Added \*\*:Oda_Meeting:\*\*/.test(w.hit.content) && le && le.mime === "image/png" && le.w === 128 && le.h === 128,
+    `${w.hit && w.hit.content} ${JSON.stringify(le)}`);
+  r = await slash("creator", "emote", "add", [{ name: "link", value: "01WIDE00000000000000000000" }]);
+  w = await waitSent((m) => m.webhook === r.token, 9000);
+  le = (await fk("/_state")).lastEmoji;
+  const tinyLen = (await import("node:fs")).readFileSync(new URL("./tiny.png", import.meta.url)).length;
+  check("/emote add without fit (Fill) keeps 7TV's own file", le && le.bytes === tinyLen, `${JSON.stringify(le)} tiny=${tinyLen}`);
 
   // --- animated wide emote: cut into animated WebP pieces
   {
@@ -110,6 +122,39 @@ try {
       && (await fk("/_state")).emojis.length === before, w.hit && w.hit.content);
   }
 
+  // --- stickers on the dashboard: a 7TV emote made into a 320 x 320 sticker
+  {
+    const pv = await api("creator", "POST", `/api/guilds/${G}/7tv`, { as: "sticker", link: "01WIDE00000000000000000000", fit: "bars", dry: true });
+    check("sticker preview from 7TV: 320 px PNG, 7TV name", pv.status === 200 && pv.data.sticker.size === 320 && pv.data.sticker.name === "Oda_Meeting"
+      && /^data:image\/png;base64,/.test(pv.data.sticker.image), JSON.stringify(pv.data).slice(0, 200));
+    const n0 = (await fk("/_state")).stickers.length;
+    const a = await api("creator", "POST", `/api/guilds/${G}/7tv`, { as: "sticker", link: "01WIDE00000000000000000000", name: "My sticker", fit: "crop" });
+    const st = await fk("/_state");
+    check("sticker from 7TV added with its name as a PNG", a.status === 200 && a.data.sticker.name === "My sticker" && st.stickers.length === n0 + 1
+      && st.lastSticker.type === "image/png" && st.lastSticker.filename === "sticker.png", JSON.stringify([a, st.lastSticker]).slice(0, 300));
+    const no = await api("nobody", "POST", `/api/guilds/${G}/7tv`, { as: "sticker", link: "01WIDE00000000000000000000" });
+    check("sticker from 7TV needs the upload permission", no.status === 403, JSON.stringify(no));
+  }
+
+  // --- the dashboard's Download all (.zip): a signed link like /emote zip, only for admins / Manage Expressions
+  {
+    const ok = await api("mod", "POST", `/api/guilds/${G}/export-link`, { type: "stickers" });
+    const exp = ok.data && Number(new URLSearchParams(ok.data.url.split("?")[1]).get("exp"));
+    check("dashboard zip link for Manage Expressions, 5 minutes", ok.status === 200 && /^\/export\?type=stickers&/.test(ok.data.url)
+      && Math.abs(exp - Date.now() / 1000 - 300) < 30, JSON.stringify(ok.data));
+    const bad = await api("creator", "POST", `/api/guilds/${G}/export-link`, { type: "emotes" });
+    check("dashboard zip link refused for Create Expressions only", bad.status === 403, JSON.stringify(bad));
+    // The list is shared for 5 minutes: many downloads at once ask Discord only once.
+    const q = (await api("owner", "POST", `/api/guilds/${G}/export-link`, { type: "emotes" })).data.url.split("?")[1];
+    const e1 = await (await fetch(`${W}/api/export?${q}`)).json();
+    await api("creator", "POST", `/api/guilds/${G}/emojis`, { name: "fresh_one", image: `data:image/png;base64,${(await import("node:fs")).readFileSync(new URL("./tiny.png", import.meta.url)).toString("base64")}` });
+    const e2 = await (await fetch(`${W}/api/export?${q}`)).json();
+    check("export list is reused for 5 minutes (a brand-new emote isn't in it yet)", e1.items.length === e2.items.length
+      && !e2.items.some((x) => x.name === "fresh_one") && typeof e2.list_age_seconds === "number", `${e1.items.length} ${e2.items.length}`);
+    const nob = await fetch(`${W}/api/export?${q.replace(/uid=\d+/, `uid=${U.nobody}`)}`);
+    check("cached list still checks the link (changed user → refused)", nob.status === 403);
+  }
+
   // --- zip commands
   r = await slash("creator", "emote", "zip");
   check("/emote zip refused for Create Expressions only", r.data.data.flags === 64 && /Administrator/.test(r.data.data.content), JSON.stringify(r.data));
@@ -127,7 +172,7 @@ try {
   r = await fetch(`${W}/api/export?${q}`); let ex = await r.json();
   check("export metadata: 3 emotes with CDN urls", r.status === 200 && ex.items.length >= 3 && ex.items[1].url.endsWith("400000000000000002.gif") && ex.guild.file === "Test Server_ Ünïcode_✓", JSON.stringify(ex).slice(0, 300));
   r = await fetch(`${W}/api/export?${sbtn.url.split("?")[1]}`); ex = await r.json();
-  const fmts = ex.items.map((i) => i.url.replace(/^https:\/\/([^/]+)\/stickers\/\d+\./, "$1 ")).join(",");
+  const fmts = ex.items.slice(0, 4).map((i) => i.url.replace(/^https:\/\/([^/]+)\/stickers\/\d+\./, "$1 ")).join(",");
   check("export stickers: png/apng→.png, lottie→.json, gif from media.discordapp.net", fmts === "cdn.discordapp.com png,cdn.discordapp.com png,cdn.discordapp.com json,media.discordapp.net gif", fmts);
   r = await fetch(`${W}/api/export?${q.replace(/sig=.{5}/, "sig=AAAAA")}`);
   check("export: tampered link refused", r.status === 403);
@@ -257,6 +302,26 @@ try {
     await cutWithImages(spy, new Uint8Array(10), { cols: 2, rows: 1, animated: false, limit: 256 * 1024 });
     check("cut: pads to squares with see-through sides instead of stretching", fit && fit.fit === "pad" && /rgba\(0,0,0,0\)/.test(fit.background),
       JSON.stringify(fit));
+  }
+
+  // --- fit modes: names from the app, Cloudflare fits underneath
+  {
+    check("fit: Fill stretches only a little, else bars; Stretch/Bars/Crop map to squeeze/pad/cover",
+      cfFit("fill", 384, 128, 3, 1) === "squeeze" && cfFit("fill", 192, 128, 2, 1) === "pad" && cfFit("stretch", 1, 9) === "squeeze"
+      && cfFit("bars", 1, 1) === "pad" && cfFit("crop", 9, 1) === "cover" && cfFit("nonsense", 256, 128, 2, 1) === "squeeze");
+    let seen = [];
+    const spy = { input: () => { const h = { transform: (o) => { seen.push(o); return h; },
+      output: async (o) => { seen.push(o); return { response: () => new Response(new Uint8Array(o.format === "image/gif" ? 600 * 1024 : 10)) }; } }; return h; } };
+    let err = null;
+    try { await squareWithImages(spy, new Uint8Array(10), { fit: "cover", animated: true, limit: 512 * 1024, steps: STICKER_STEPS, format: "image/gif" }); } catch (e) { err = e; }
+    check("sticker: animated is GIF (not WebP), tries 320 → 240 → 160, crop = cover, then says it's too big",
+      !!err && seen.filter((o) => o.fit === "cover").map((o) => o.width).join() === "320,240,160" && seen.every((o) => !o.format || o.format === "image/gif"),
+      JSON.stringify(seen).slice(0, 300));
+    seen = [];
+    const sq = await squareWithImages(spy, new Uint8Array(10), { fit: "pad", animated: false, limit: 256 * 1024 });
+    check("single emoji with Bars: 128 px PNG with see-through sides", sq.size === 128 && sq.mime === "image/png" && seen[0].fit === "pad" && /rgba/.test(seen[0].background));
+    const cmd = (await import("node:fs")).readFileSync(new URL("../scripts/setup-discord.mjs", import.meta.url), "utf8");
+    check("/emote add has fit choices and no name option", /name: "fit"/.test(cmd) && /value: "crop"/.test(cmd) && !/name: "name"/.test(cmd));
   }
 
   // --- logout only by POST from the dashboard

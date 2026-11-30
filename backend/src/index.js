@@ -15,7 +15,7 @@ import CLIENT_JS from "./web/app.client.js";
 import ICON from "./web/icon.png";
 import JSZIP_JS from "./web/vendor/jszip.min.js";
 import { Buffer } from "node:buffer";
-import { pieceGrid, pieceNames, cutWithImages, shrinkWithImages } from "./pieces.js";
+import { pieceGrid, pieceNames, cutWithImages, shrinkWithImages, squareWithImages, cfFit, cleanFit, FIT_LABELS, STICKER_STEPS } from "./pieces.js";
 import { botBio } from "./profile.js";
 import { AuditQueue, pollAuditLogs } from "./audit.js";
 import {
@@ -48,6 +48,7 @@ const STICKER_LIMITS = [5, 15, 30, 60];
 const MAX_EMOJI = 256 * 1024;
 const MAX_STICKER = 512 * 1024;
 const UPLOADS_PER_HOUR = 200;
+const EXPORT_CACHE_SECONDS = 300;      // a server's emote / sticker list for ZIPs is reused for 5 minutes
 const SESSION_DAYS = 30;
 const APP_REDIRECT = "http://127.0.0.1:53682/callback";   // the desktop app's local login catcher (fixed)
 
@@ -598,6 +599,7 @@ function dataUri(bytes, mime) {
 
 // The one place emojis are created (desktop app, dashboard, 7TV, /emote add all come here).
 const VIA = { app: "Desktop app", web: "Dashboard", "7tv": "Dashboard (7TV)", command: "/emote add" };
+// (stickers use the same sources: app, web = a file on the dashboard, 7tv = a 7TV emote made into a sticker)
 
 async function createEmoji(env, { guildId, user, name, image, source, audit }) {
   if (!EMOJI_NAME.test(name)) fail(400, "Emoji names can only use letters, numbers and _, 2–32 characters.");
@@ -629,12 +631,10 @@ async function apiAddEmoji(req, env, s, guildId, audit) {
   return json({ ok: true, emoji });
 }
 
-async function apiAddSticker(req, env, s, guildId, audit) {
-  await authorize(env, guildId, s.user_id, CAN_UPLOAD);
-  await checkUploadLimit(env, s.user_id);
-  const form = await req.formData().catch(() => fail(400, "Bad request."));
-  const file = form.get("file");
-  const name = String(form.get("name") || "").trim();
+// The one place stickers are created (desktop app, dashboard uploads and 7TV all come here).
+// file: a Blob / File (PNG, APNG or GIF, ≤ 512 KB).
+async function createSticker(env, { guildId, user, name, file, fileName, tags, source, audit }) {
+  name = String(name || "").trim();
   if (name.length < 2 || name.length > 30) fail(400, "Sticker names must be 2–30 characters.");
   if (!file || typeof file === "string") fail(400, "Choose a sticker file.");
   if (file.size > MAX_STICKER) fail(413, "Stickers must be 512 KB or smaller.");
@@ -642,19 +642,34 @@ async function apiAddSticker(req, env, s, guildId, audit) {
   const out = new FormData();
   out.append("name", name);
   out.append("description", "");
-  out.append("tags", String(form.get("tags") || "grinning").slice(0, 200));
-  out.append("file", file, file.name || `${name}.${file.type.endsWith("gif") ? "gif" : "png"}`);
+  out.append("tags", String(tags || "grinning").slice(0, 200));
+  out.append("file", file, fileName || `${name}.${file.type.endsWith("gif") ? "gif" : "png"}`);
   const r = await discord(env, "POST", `/guilds/${guildId}/stickers`, {
-    bot: true, formData: out, reason: `Added by ${s.user_name} (${s.user_id}) with Emotes Downloader`,
+    bot: true, formData: out, reason: `Added by ${user.name} (${user.id}) with Emotes Downloader`,
   });
   const ok = r.status === 200 || r.status === 201;
   const err = ok ? null : discordError(r);
-  await logUpload(env, { guild_id: guildId, user_id: s.user_id, user_name: s.user_name, kind: "sticker", name, ok,
-    error: err && err.message, source: s.kind === "app" ? "app" : "web" });
+  await logUpload(env, { guild_id: guildId, user_id: user.id, user_name: user.name, kind: "sticker", name, ok,
+    error: err && err.message, source });
   if (!ok) throw err;
-  audit.add(guildId, { action: "Added", type: "Sticker", id: r.data.id, name: r.data.name, format: r.data.format_type,
-    user: { id: s.user_id, name: s.user_name }, via: VIA[s.kind === "app" ? "app" : "web"] });
-  return json({ ok: true, sticker: { id: r.data.id, name: r.data.name } });
+  if (audit) {
+    audit.add(guildId, { action: "Added", type: "Sticker", id: r.data.id, name: r.data.name, format: r.data.format_type,
+      user, via: VIA[source] || source });
+  }
+  return { id: r.data.id, name: r.data.name, format: r.data.format_type };
+}
+
+async function apiAddSticker(req, env, s, guildId, audit) {
+  await authorize(env, guildId, s.user_id, CAN_UPLOAD);
+  await checkUploadLimit(env, s.user_id);
+  const form = await req.formData().catch(() => fail(400, "Bad request."));
+  const file = form.get("file");
+  const sticker = await createSticker(env, {
+    guildId, user: { id: s.user_id, name: s.user_name }, name: form.get("name"), file,
+    fileName: file && typeof file !== "string" ? file.name : "", tags: form.get("tags"),
+    source: s.kind === "app" ? "app" : "web", audit,
+  });
+  return json({ ok: true, sticker });
 }
 
 // ---------------------------------------------------------------- 7TV
@@ -697,7 +712,9 @@ async function sevenTvFile(info, file) {
 // Returns { items: [{ name, image }], pieces, note }
 //   strict = true -> when a cut was asked for and fails, nothing is added (the reason is shown instead of
 //                    quietly adding one wide emote at the wrong size)
-async function sevenTvEmoji(env, link, { name, cut = true, strict = false } = {}) {
+//   fit = fill / stretch / bars / crop (see pieces.js). Fill keeps 7TV's own file for a single emoji.
+async function sevenTvEmoji(env, link, { name, cut = true, strict = false, fit = "fill" } = {}) {
+  fit = cleanFit(fit);
   const info = await sevenTvLookup(env, link);
   // No name (or only spaces/symbols) → the emote's name on 7TV. Pieces get 1, 2, 3… added to it.
   const typed = cleanEmojiName(String(name || "").trim(), "");
@@ -712,7 +729,8 @@ async function sevenTvEmoji(env, link, { name, cut = true, strict = false } = {}
     if (env.IMAGES) {
       try {
         const src = await sevenTvFile(info, biggest);
-        const pieces = await cutWithImages(env.IMAGES, src, { ...grid, animated: info.animated, limit: MAX_EMOJI });
+        const pieces = await cutWithImages(env.IMAGES, src, { ...grid, animated: info.animated, limit: MAX_EMOJI,
+          fit: cfFit(fit, biggest.width, biggest.height, grid.cols, grid.rows) });
         const names = pieceNames(baseName, pieces.length);
         return { items: pieces.map((p, i) => ({ name: names[i], image: dataUri(p.bytes, p.mime) })), pieces: pieces.length, animated: info.animated, note };
       } catch (e) {
@@ -729,6 +747,20 @@ async function sevenTvEmoji(env, link, { name, cut = true, strict = false } = {}
     note = "It's a wide emote, but it couldn't be cut into pieces right now, so it was added in one piece.";
   } else if (grid.count > 1) {
     note = "It's a wide emote, so Discord shows it small.";
+  }
+
+  // One piece with Stretch / Bars / Crop: a square made with Images (128 px, smaller until it fits 256 KB).
+  if (fit !== "fill") {
+    if (!env.IMAGES) fail(503, `${FIT_LABELS[fit]} isn't available right now. Pick Fill, or try again later.`);
+    try {
+      const sq = await squareWithImages(env.IMAGES, await sevenTvFile(info, biggest), {
+        fit: cfFit(fit, biggest.width, biggest.height), animated: info.animated, limit: MAX_EMOJI });
+      return { items: [{ name: baseName, image: dataUri(sq.bytes, sq.mime) }], pieces: 1, animated: info.animated, note, cutError };
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      fail(502, `Couldn't make this emote square with ${FIT_LABELS[fit]} right now (${String((e && e.message) || e).slice(0, 120)}). `
+        + "Try again, or pick Fill.");
+    }
   }
 
   // One piece: the biggest 7TV file that fits in 256 KB, or a smaller copy made with Images.
@@ -758,9 +790,9 @@ async function freeSlots(env, guildId, animated) {
 
 // Adds every item (one emoji or all pieces). One failed piece stops the rest so a half emote isn't left
 // with gaps; what was added is still returned.
-async function addSevenTv(env, { guildId, user, link, name, cut, source, audit }) {
+async function addSevenTv(env, { guildId, user, link, name, cut, fit, source, audit }) {
   await checkUploadLimit(env, user.id);
-  const em = await sevenTvEmoji(env, link, { name, cut, strict: !!cut });
+  const em = await sevenTvEmoji(env, link, { name, cut, fit, strict: !!cut });
   const free = await freeSlots(env, guildId, em.animated);
   const kind = em.animated ? "animated" : "static";
   if (free < em.items.length) {
@@ -783,14 +815,64 @@ async function addSevenTv(env, { guildId, user, link, name, cut, source, audit }
   return { added, pieces: em.pieces, note: em.note, error: error ? (error instanceof HttpError ? error.message : "Something went wrong.") : null };
 }
 
+// A 7TV emote as a sticker: one 320x320 picture (240 or 160 if 320 is over 512 KB), PNG or GIF.
+function stickerName(name) {
+  let n = String(name || "").replace(/\s+/g, " ").trim().slice(0, 30);
+  if (n.length < 2) n = (n + "_sticker").slice(0, 30);
+  return n;
+}
+
+async function sevenTvSticker(env, link, { name, fit = "fill" } = {}) {
+  const info = await sevenTvLookup(env, link);
+  const biggest = info.files[0];
+  if (!env.IMAGES) fail(503, "Making stickers isn't available right now. Try again later, or use the desktop app.");
+  let sq;
+  try {
+    sq = await squareWithImages(env.IMAGES, await sevenTvFile(info, biggest), {
+      fit: cfFit(fit, biggest.width, biggest.height), animated: info.animated, limit: MAX_STICKER,
+      steps: STICKER_STEPS, format: info.animated ? "image/gif" : "image/png" });
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    fail(413, `This emote is too big for a Discord sticker (${String((e && e.message) || e).slice(0, 80)}; the limit is 512 KB). `
+      + "The desktop app can make it fit: it lowers the colors and frames.", { code: "too_big" });
+  }
+  const typed = String(name || "").trim();
+  return { name: stickerName(typed.length >= 2 ? typed : info.name), bytes: sq.bytes, mime: sq.mime, size: sq.size, animated: info.animated };
+}
+
+async function freeStickerSlots(env, guildId) {
+  const d = await guildDetails(env, guildId);
+  return Math.max(0, d.sticker_limit - d.stickers.length);
+}
+
+async function addSevenTvSticker(req, env, s, guildId, body, audit) {
+  await checkUploadLimit(env, s.user_id);
+  const st = await sevenTvSticker(env, body.link, { name: body.name, fit: body.fit });
+  if (body.dry === true) {
+    // Uses Cloudflare Images like an upload, so it counts toward the hourly limit (left out of the history).
+    await logUpload(env, { guild_id: guildId, user_id: s.user_id, user_name: s.user_name, kind: "preview",
+      name: st.name, ok: true, source: "preview" });
+    return json({ ok: true, dry: true, sticker: { name: st.name, size: st.size, kb: Math.round(st.bytes.length / 1024),
+      image: dataUri(st.bytes, st.mime) } });
+  }
+  if ((await freeStickerSlots(env, guildId)) < 1) fail(409, "No free sticker slots left in this server.", { code: "no_slots" });
+  const ext = st.mime === "image/gif" ? "gif" : "png";
+  const sticker = await createSticker(env, {
+    guildId, user: { id: s.user_id, name: s.user_name }, name: st.name, file: new Blob([st.bytes], { type: st.mime }),
+    fileName: `sticker.${ext}`, tags: body.tags, source: "7tv", audit,
+  });
+  return json({ ok: true, sticker, size: st.size });
+}
+
 async function apiAdd7tv(req, env, s, guildId, audit) {
   await authorize(env, guildId, s.user_id, CAN_UPLOAD);
   const body = await req.json().catch(() => fail(400, "Bad request."));
+  if (body.as === "sticker") return addSevenTvSticker(req, env, s, guildId, body, audit);
   if (body.dry === true) {                 // preview: how it would be cut, nothing is added
     await checkUploadLimit(env, s.user_id);
     let em;
     try {
-      em = await sevenTvEmoji(env, body.link, { name: body.name, cut: body.cut !== false });
+      em = await sevenTvEmoji(env, body.link, { name: body.name, cut: body.cut !== false, fit: body.fit });
     } finally {
       // A preview cuts with Cloudflare Images (5,000 cuts a month on the free plan), so it counts toward the
       // hourly limit like an upload. kind 'preview' rows are left out of the server's history.
@@ -802,7 +884,7 @@ async function apiAdd7tv(req, env, s, guildId, audit) {
   }
   const res = await addSevenTv(env, {
     guildId, user: { id: s.user_id, name: s.user_name }, link: body.link, name: body.name,
-    cut: body.cut !== false, source: "7tv", audit,
+    cut: body.cut !== false, fit: body.fit, source: "7tv", audit,
   });
   return json({ ok: true, emoji: res.added[0], emojis: res.added, pieces: res.pieces, note: res.note, error: res.error });
 }
@@ -880,9 +962,9 @@ async function interactions(req, env, ctx) {
   ctx.waitUntil((async () => {
     const audit = new AuditQueue(env, discord);
     try {
-      // name: optional (empty = the emote's 7TV name). cut: optional, off unless you pick True.
+      // The name is always the emote's 7TV name. cut: optional, off unless you pick True. fit: Fill by default.
       const res = await addSevenTv(env, {
-        guildId: it.guild_id, user, link: opts.link, name: opts.name, cut: opts.cut === true, source: "command", audit,
+        guildId: it.guild_id, user, link: opts.link, cut: opts.cut === true, fit: opts.fit, source: "command", audit,
       });
       const tags = res.added.map((e) => `<${e.animated ? "a" : ""}:${e.name}:${e.id}>`).join("");
       let msg;
@@ -1004,13 +1086,24 @@ async function apiExport(req, env) {
   const v = await verifyExport(env, new URL(req.url).searchParams);
   if (v.error) fail(403, v.error, { code: "bad_link" });
   const { type, guild: gid, uid } = v.link;
-  await authorize(env, gid, uid, CAN_MANAGE);
-  const d = await guildDetails(env, gid);
-  const list = type === "emotes" ? d.emojis : d.stickers.map((x) => ({ id: x.id, name: x.name, format_type: x.format }));
-  return json({
-    guild: { id: d.id, name: d.name, file: safeFileName(d.name, "server") }, type, expires: Number(v.link.exp) * 1000,
-    items: exportFiles(type, list),
+  await authorize(env, gid, uid, CAN_MANAGE);                    // live, for every person, every time
+  // The server's list is shared for EXPORT_CACHE_SECONDS: when many people download at once, Discord is
+  // asked once, not once per person. So an emote added in the last few minutes may not be in the ZIP yet.
+  const out = await cached(`export-${type}-${gid}`, EXPORT_CACHE_SECONDS, async () => {
+    const d = await guildDetails(env, gid);
+    const list = type === "emotes" ? d.emojis : d.stickers.map((x) => ({ id: x.id, name: x.name, format_type: x.format }));
+    return { guild: { id: d.id, name: d.name, file: safeFileName(d.name, "server") }, items: exportFiles(type, list), at: now() };
   });
+  return json({ ...out, type, expires: Number(v.link.exp) * 1000, list_age_seconds: Math.max(0, Math.round((now() - out.at) / 1000)) });
+}
+
+// The dashboard's "Download all (.zip)": the same signed link as /emote zip and /sticker zip.
+async function apiExportLink(req, env, s, gid) {
+  await authorize(env, gid, s.user_id, CAN_MANAGE);
+  const body = await req.json().catch(() => ({}));
+  const type = body.type === "stickers" ? "stickers" : "emotes";
+  const link = await signExport(env, { type, guild: gid, uid: s.user_id });
+  return json({ url: `/export?${exportQuery(link)}`, minutes: EXPORT_MINUTES });
 }
 
 // Fallback for browsers that can't read Discord's CDN directly (CORS): streams one emote / sticker file.
@@ -1116,6 +1209,7 @@ async function route(req, env, ctx, audit) {
   if (rest === "/emojis" && M === "POST") return apiAddEmoji(req, env, s, gid, audit);
   if (rest === "/stickers" && M === "POST") return apiAddSticker(req, env, s, gid, audit);
   if (rest === "/7tv" && M === "POST") return apiAdd7tv(req, env, s, gid, audit);
+  if (rest === "/export-link" && M === "POST") return apiExportLink(req, env, s, gid);
   if (rest === "/settings" && M === "GET") return apiGetSettings(env, s, gid);
   if (rest === "/settings" && M === "PUT") return apiPutSettings(req, env, s, gid);
   if (rest === "/history" && M === "GET") {

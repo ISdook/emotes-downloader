@@ -28,6 +28,7 @@ let emojis = [
   { id: "400000000000000002", name: "catJAM", animated: true },
   { id: "400000000000000003", name: "KEKW", animated: false },          // duplicate name on purpose
 ];
+let lastEmoji = null, lastSticker = null;
 let stickers = [
   { id: "500000000000000001", name: "wave", format_type: 1 },
   { id: "500000000000000002", name: "dance/party", format_type: 2 },
@@ -80,7 +81,7 @@ const server = http.createServer(async (req, res) => {
     audit.unshift(e);
     return send(res, 200, e);
   }
-  if (p === "/_state") return send(res, 200, { emojis, stickers });
+  if (p === "/_state") return send(res, 200, { emojis, stickers, lastEmoji, lastSticker });
 
   // --- 7TV
   if ((m = /^\/v3\/emotes\/([0-9A-Za-z]{24,26})$/.exec(p))) {
@@ -137,12 +138,20 @@ const server = http.createServer(async (req, res) => {
   if (rest === "/emojis" && M === "POST") {
     const b = JSON.parse(body);
     const e = { id: snow(), name: b.name, animated: b.image.startsWith("data:image/gif") };
+    const raw = Buffer.from(b.image.split(",")[1] || "", "base64");     // PNG: width / height from the IHDR chunk
+    lastEmoji = { mime: b.image.slice(5, b.image.indexOf(";")), bytes: raw.length,
+      w: raw.length > 24 && raw.readUInt32BE(12) === 0x49484452 ? raw.readUInt32BE(16) : null,
+      h: raw.length > 24 && raw.readUInt32BE(12) === 0x49484452 ? raw.readUInt32BE(20) : null };
     emojis.push(e);
     audit.unshift({ id: snow(), action_type: 60, user_id: BOT, target_id: e.id, changes: [{ key: "name", new_value: e.name }] });
     return send(res, 201, e);
   }
   if (rest === "/stickers" && M === "POST") {
-    const st = { id: snow(), name: "uploaded", format_type: 1 };
+    const txt = String(body);
+    const field = (n) => { const m = new RegExp(`name="${n}"\\r\\n\\r\\n([^\\r]*)`).exec(txt); return m ? m[1] : null; };
+    const ft = /name="file"; filename="([^"]*)"\r\nContent-Type: ([^\r]+)/.exec(txt);
+    lastSticker = { name: field("name"), tags: field("tags"), filename: ft && ft[1], type: ft && ft[2] };
+    const st = { id: snow(), name: field("name") || "uploaded", format_type: ft && /gif/.test(ft[2]) ? 4 : 1 };
     stickers.push(st);
     return send(res, 201, st);
   }
