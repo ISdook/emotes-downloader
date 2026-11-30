@@ -57,8 +57,13 @@ await call("PUT", `/applications/${CLIENT_ID}/commands`, [{
       type: 1, name: "add", description: "Add a 7TV emote to this server",
       options: [
         { type: 3, name: "link", description: "7TV emote link, like https://7tv.app/emotes/…", required: true },
-        { type: 3, name: "name", description: "Optional. Leave empty to use the 7TV name. Pieces get 1, 2, 3… (KEKW1 KEKW2)", required: false, max_length: 32 },
         { type: 5, name: "cut", description: "Cut a wide emote into pieces like :name1: :name2: (default: no)", required: false },
+        { type: 3, name: "fit", description: "How it fills the square(s) (default: Fill)", required: false, choices: [
+          { name: "Fill: fill it, only stretch a little", value: "fill" },
+          { name: "Stretch: always stretch to fill", value: "stretch" },
+          { name: "Bars: never cut off, see-through bars", value: "bars" },
+          { name: "Crop: fill by trimming the edges", value: "crop" },
+        ] },
       ],
     },
     { type: 1, name: "zip", description: "Download every emote in this server as a ZIP (admins / Manage Expressions)" },

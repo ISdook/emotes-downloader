@@ -133,7 +133,7 @@ async function hmacKey(env) {
   return _hmacKey;
 }
 
-export const EXPORT_MINUTES = 15;
+export const EXPORT_MINUTES = 5;    // short: a link is made right before it's used
 const EXPORT_TYPES = new Set(["emotes", "stickers"]);
 
 function exportPayload(p) {

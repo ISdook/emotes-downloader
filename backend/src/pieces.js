@@ -13,6 +13,34 @@ export const ANIM_FORMAT = "image/webp";
 export const ANIM_STEPS = [{ size: 128, quality: 80 }, { size: 128, quality: 60 }, { size: 96, quality: 60 }, { size: 64, quality: 60 }];
 const STILL_STEPS = PIECE_SIZES.map((size) => ({ size }));
 
+// How the emote fills its square(s), with the desktop app's names:
+//   fill    = fill the pieces, but only stretch a little (≤ ~15%); a shape further off gets see-through bars
+//             (the app stretches up to 33%, which looked squashed on 1.5:1 emotes cut in 2, so the web is stricter)
+//   stretch = always stretch to fill (Cloudflare "squeeze")
+//   bars    = never cut anything off, see-through bars (Cloudflare "pad")
+//   crop    = fill by trimming the edges (Cloudflare "cover")
+export const FITS = ["fill", "stretch", "bars", "crop"];
+export const FIT_LABELS = { fill: "Fill", stretch: "Stretch", bars: "Bars", crop: "Crop" };
+
+export function cleanFit(fit) {
+  const f = String(fit || "").toLowerCase();
+  return FITS.includes(f) ? f : "fill";
+}
+
+// The Cloudflare Images `fit` for a cols x rows area and an emote of w x h.
+export function cfFit(fit, w, h, cols = 1, rows = 1) {
+  fit = cleanFit(fit);
+  if (fit === "stretch") return "squeeze";
+  if (fit === "bars") return "pad";
+  if (fit === "crop") return "cover";
+  const d = (cols / rows) / (Math.max(1, Number(w) || 1) / Math.max(1, Number(h) || 1));
+  return d >= 0.87 && d <= 1.15 ? "squeeze" : "pad";
+}
+
+function fitTransform(fit, width, height) {
+  return fit === "pad" ? { width, height, fit: "pad", background: "rgba(0,0,0,0)" } : { width, height, fit };
+}
+
 // Same rule as auto_grid() in the desktop app: each piece is one full-height square.
 // 384x112 (3.4:1) -> 4 pieces, 256x128 (2:1) -> 2, 160x128 -> 1 (not cut).
 export function pieceGrid(w, h) {
@@ -43,14 +71,14 @@ export function pieceBox(i, cols, size) {
 // retried) and the log, so the image jobs of one cut are capped at MAX_IMAGE_JOBS.
 export const MAX_IMAGE_JOBS = 20;
 
-export async function cutWithImages(images, bytes, { cols, rows, animated, limit, maxJobs = MAX_IMAGE_JOBS }) {
+export async function cutWithImages(images, bytes, { cols, rows, animated, limit, maxJobs = MAX_IMAGE_JOBS, fit = "pad" }) {
   if (!images) throw new Error("Images binding missing");
   const count = cols * rows;
   const format = animated ? ANIM_FORMAT : "image/png";
   const one = async (i, size, quality) => {
     const res = await images
       .input(new Response(bytes).body)
-      .transform({ width: cols * size, height: rows * size, fit: "pad", background: "rgba(0,0,0,0)" })
+      .transform(fitTransform(fit, cols * size, rows * size))
       .transform({ trim: pieceBox(i, cols, size) })
       .output({ format, anim: !!animated, ...(quality ? { quality } : {}) });
     const out = new Uint8Array(await res.response().arrayBuffer());
@@ -87,4 +115,26 @@ export async function shrinkWithImages(images, bytes, { animated, limit }) {
     if (out.length <= limit) return { bytes: out, mime: format };
   }
   throw new Error("Still too big");
+}
+
+// One square picture with a fit (a single emoji with Stretch / Bars / Crop, or a sticker). Tried at each size
+// in `steps` until it fits `limit`. Returns { bytes, mime, size }.
+//   format: the output type. Emojis: animated WebP / PNG. Stickers: GIF / PNG (Discord stickers can't be WebP).
+export const STICKER_STEPS = [{ size: 320 }, { size: 240 }, { size: 160 }];
+
+export async function squareWithImages(images, bytes, { fit = "pad", animated, limit, steps, format }) {
+  if (!images) throw new Error("Images binding missing");
+  format = format || (animated ? ANIM_FORMAT : "image/png");
+  steps = steps || (animated ? ANIM_STEPS : STILL_STEPS);
+  let last = 0;
+  for (const { size, quality } of steps) {
+    const res = await images
+      .input(new Response(bytes).body)
+      .transform(fitTransform(fit, size, size))
+      .output({ format, anim: !!animated, ...(quality && format === ANIM_FORMAT ? { quality } : {}) });
+    const out = new Uint8Array(await res.response().arrayBuffer());
+    last = out.length;
+    if (out.length <= limit) return { bytes: out, mime: format, size };
+  }
+  throw new Error(`still ${Math.round(last / 1024)} KB at the smallest size`);
 }

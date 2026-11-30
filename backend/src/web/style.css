@@ -226,3 +226,24 @@ select:focus { border-color: var(--accent); }
 .exporter .bar { margin: 22px 0 16px; }
 .exporter .bar .track { height: 10px; }
 .exporter .fill { transition: width .2s; }
+
+/* fit + options row under the add boxes */
+.optrow { margin-top: 10px; gap: 12px; }
+.optrow .check { margin: 0; }
+.optrow select { padding: 7px 10px; }
+.dlg select { width: 100%; }
+
+/* "Sponsored": the desktop app */
+.sponsor { position: relative; display: flex; align-items: center; gap: 16px; margin: 14px 0 4px; padding: 18px 44px 18px 20px;
+  border-radius: var(--r); border: 1px solid #5b46a8;
+  background: linear-gradient(120deg, rgba(139,92,246,.28), rgba(88,101,242,.10) 60%), var(--card); }
+.sponsor .tag { position: absolute; top: 8px; right: 40px; font-size: 10px; font-weight: 700; letter-spacing: .7px;
+  text-transform: uppercase; color: var(--faint); }
+.sponsor img { border-radius: 12px; flex: none; }
+.sponsor .grow { flex: 1; min-width: 0; }
+.sponsor .t { font-weight: 700; font-size: 16px; margin-bottom: 3px; }
+.sponsor .d { color: var(--muted); font-size: 13.5px; }
+.sponsor .x { position: absolute; top: 6px; right: 8px; background: none; border: 0; color: var(--faint); font-size: 20px;
+  line-height: 1; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.sponsor .x:hover { color: var(--text); background: var(--card-hi); }
+@media (max-width: 640px) { .sponsor { flex-direction: column; align-items: flex-start; } }
