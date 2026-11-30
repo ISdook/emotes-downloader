@@ -783,25 +783,6 @@ async function addSevenTv(env, { guildId, user, link, name, cut, source, audit }
 async function apiAdd7tv(req, env, s, guildId, audit) {
   await authorize(env, guildId, s.user_id, CAN_UPLOAD);
   const body = await req.json().catch(() => fail(400, "Bad request."));
-  // TEMPORARY (remove after tuning): piece sizes per encoding, nothing is added
-  if (body.dry === true && Array.isArray(body.probe)) {
-    await checkUploadLimit(env, s.user_id);
-    const info = await sevenTvLookup(env, body.link);
-    const src = await sevenTvFile(info, info.files[0]);
-    const grid = pieceGrid(info.files[0].width, info.files[0].height);
-    const out = [];
-    for (const p of body.probe.slice(0, 6)) {
-      const size = Number(p.size) || 128;
-      try {
-        const res = await env.IMAGES.input(new Response(src).body)
-          .transform({ width: grid.cols * size, height: grid.rows * size, fit: "squeeze" })
-          .transform({ trim: { mode: "area", left: 0, top: 0, width: size, height: size } })
-          .output({ format: String(p.format), anim: true, ...(p.quality ? { quality: Number(p.quality) } : {}) });
-        out.push({ ...p, kb: Math.round((await res.response().arrayBuffer()).byteLength / 1024) });
-      } catch (e) { out.push({ ...p, error: String(e && e.message).slice(0, 150) }); }
-    }
-    return json({ probe: out });
-  }
   if (body.dry === true) {                 // preview: how it would be cut, nothing is added
     await checkUploadLimit(env, s.user_id);
     let em;
