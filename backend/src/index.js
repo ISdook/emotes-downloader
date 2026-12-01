@@ -1108,9 +1108,13 @@ async function apiExportLink(req, env, s, gid) {
 
 // Fallback for browsers that can't read Discord's CDN directly (CORS): streams one emote / sticker file.
 // Only Discord CDN emoji / sticker files, and only with a valid, unexpired link.
+// Files may still be fetched for EXPORT_FILE_GRACE after the link's end: the list (the part that needs the
+// person's permission) was loaded while it was valid, and these are Discord's own public emoji files.
+const EXPORT_FILE_GRACE = 30 * 60;
+
 async function apiExportFile(req, env) {
   const url = new URL(req.url);
-  const v = await verifyExport(env, url.searchParams);
+  const v = await verifyExport(env, url.searchParams, EXPORT_FILE_GRACE);
   if (v.error) fail(403, v.error, { code: "bad_link" });
   const target = proxyTarget(v.link.type, url.searchParams.get("f"));
   if (!target) fail(400, "Bad file.");
@@ -1182,6 +1186,7 @@ async function route(req, env, ctx, audit) {
   if (M === "POST" && p === "/auth/redeem") return redeem(req, env);
   if (M === "POST" && p === "/logout") return logout(req, env);
 
+  if (p === "/api/invite" && M === "GET") return Response.redirect(inviteUrl(env), 302);
   if (p === "/api/config" && M === "GET") {
     return json({ client_id: env.DISCORD_CLIENT_ID, invite: inviteUrl(env), upload_limit_per_hour: UPLOADS_PER_HOUR });
   }

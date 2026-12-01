@@ -179,6 +179,24 @@
       img.src = url;
     });
   }
+  // Animated PNG (APNG) or animated WebP? Browsers call both plain "image/png" / "image/webp", and drawing them
+  // on a canvas keeps only the first frame, so they must be spotted by their bytes.
+  function animatedKind(file) {
+    return file.slice(0, 256 * 1024).arrayBuffer().then(function (buf) {
+      var b = new Uint8Array(buf);
+      var s = "";
+      for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+      if (s.slice(1, 4) === "PNG") {
+        var idat = s.indexOf("IDAT"), actl = s.indexOf("acTL");
+        return actl > 0 && (idat < 0 || actl < idat) ? "apng" : null;
+      }
+      if (s.slice(0, 4) === "RIFF" && s.slice(8, 12) === "WEBP") {
+        return s.indexOf("ANIM") > 0 || (s.slice(12, 16) === "VP8X" && (b[20] & 2)) ? "webp" : null;
+      }
+      return null;
+    }).catch(function () { return null; });
+  }
+
   function readSize(file) {
     return new Promise(function (ok) {
       var url = URL.createObjectURL(file);
@@ -397,7 +415,7 @@
         sBtn.disabled = true; sBtn.textContent = "Adding…";
         api("POST", "/api/guilds/" + gid + "/7tv", { as: "sticker", link: sLink.value.trim(), name: sName.value.trim() || undefined, fit: sFit.value })
           .then(function (r) {
-            sLine(true, "Added the sticker " + r.sticker.name + (r.size && r.size < 320 ? " (" + r.size + " px, to fit 512 KB)" : ""));
+            sLine(true, "Added the sticker " + r.sticker.name + (r.size && r.size < 320 ? " (made " + r.size + " px to fit 512 KB; Discord shows stickers at 160 px, so it looks the same)" : ""));
             sLink.value = ""; sName.value = ""; reload();
           })
           .catch(function (e) { sLine(false, e.message); })
@@ -407,6 +425,8 @@
       var sFileIn = el("input", { type: "file", accept: "image/png,image/apng,image/gif,image/jpeg,image/webp", multiple: true, hidden: true });
       var sDrop = el("div", { class: "drop", onclick: function () { sFileIn.click(); } },
         "Or drop your own pictures here. Still pictures are made 320 × 320 with the fit above. GIFs and animated PNGs are added as they are (512 KB max).");
+      var sNote = el("p", { class: "faint small-text", text: "Animated 7TV emotes become GIF stickers (Discord doesn't take WebP stickers). "
+        + "Short ones fit; long ones are often over Discord's 512 KB. The desktop app makes them fit by lowering colors and frames." });
       var sendSticker = function (blob, name, fileName) {
         var fd = new FormData();
         fd.append("name", name);
@@ -423,8 +443,17 @@
             if (f.size > 512 * 1024) { sLine(false, f.name + " is " + Math.round(f.size / 1024) + " KB. Animated stickers must be 512 KB or smaller. The desktop app can shrink it."); return; }
             job = sendSticker(f, name, f.name);
           } else if (type === "image/png" || type === "image/jpeg" || type === "image/webp") {
-            // A PNG that is already 320 x 320 and small enough is sent as it is (keeps an animated PNG moving).
-            job = readSize(f).then(function (sz) {
+            job = animatedKind(f).then(function (anim) {
+              // Animated PNG: sent as it is, like a GIF (a canvas would keep only the first frame).
+              if (anim === "apng") {
+                if (f.size > 512 * 1024) throw new Error("it's " + Math.round(f.size / 1024) + " KB. Animated stickers must be 512 KB or smaller. The desktop app can shrink it.");
+                return sendSticker(f, name, f.name.replace(/\.[^.]+$/, "") + ".png");
+              }
+              // Animated WebP can't be a sticker, and a canvas would make it a still picture without saying so.
+              if (anim === "webp") throw new Error("animated WebP can't be a Discord sticker. Turn it into a GIF first (the desktop app's Converter can).");
+              return readSize(f);
+            }).then(function (sz) {
+              if (sz && sz.ok) return sz;             // already sent (animated PNG)
               if (type === "image/png" && sz && sz.w === 320 && sz.h === 320 && f.size <= 512 * 1024) return sendSticker(f, name, f.name);
               return squareImage(f, 320, sFit.value).then(function (b) {
                 if (b.size > 512 * 1024) throw new Error("It's still " + Math.round(b.size / 1024) + " KB at 320 × 320. Stickers must be 512 KB or smaller.");
@@ -444,7 +473,7 @@
       sDrop.addEventListener("drop", function (e) { sUpload(e.dataTransfer.files); });
       var stickerCard = el("div", null, el("h2", { text: "Add stickers" }),
         el("div", { class: "card" }, el("div", { class: "addrow" }, sLink, sName, sBtn),
-          el("div", { class: "row optrow" }, sFit, sFitHelp), sDrop, sFileIn, sResult));
+          el("div", { class: "row optrow" }, sFit, sFitHelp), sNote, sDrop, sFileIn, sResult));
 
       var listBox = el("div", { class: "grid" });
       var search = el("input", { type: "search", placeholder: "Search…", oninput: function () { state.q = search.value.toLowerCase(); draw(); } });
@@ -530,8 +559,11 @@
           var acts = g.can_manage ? el("div", { class: "acts" },
             el("button", { class: "btn ghost small", onclick: function () { rename(isE, x); } }, "Rename"),
             el("button", { class: "btn danger small", onclick: function () { remove(isE, x); } }, "Delete")) : null;
+          var pic = !isE && x.format === 3                   // Lottie (animated vector): Discord has no picture for it
+            ? el("div", { class: "lottie", title: "Lottie sticker (only Discord can show it)", text: "Lottie" })
+            : el("img", { src: src, alt: x.name, loading: "lazy" });
           listBox.appendChild(el("div", { class: "emo", title: isE ? ":" + x.name + ":" : x.name },
-            el("img", { src: src, alt: x.name, loading: "lazy" }), el("div", { class: "n", text: x.name }), acts));
+            pic, el("div", { class: "n", text: x.name }), acts));
         });
       };
       var rename = function (isE, x) {
@@ -690,7 +722,9 @@
         })
         .catch(function (err) { result.appendChild(el("div", { class: "bad", text: "✗ " + err.message })); addBtn.disabled = false; addBtn.textContent = "Try again"; });
     } }, "Add to server");
-    var stBtn = el("button", { class: "btn ghost", title: "One 320 × 320 sticker (no pieces)", onclick: function () {
+    var stBtn = el("button", { class: "btn ghost", title: e.animated
+      ? "One GIF sticker (no pieces). Long animated emotes are often over Discord's 512 KB; the desktop app can make them fit."
+      : "One 320 × 320 sticker (no pieces)", onclick: function () {
       stBtn.disabled = true; stBtn.textContent = "Adding…";
       var nm = nameIn.value.trim() || e.name;
       api("POST", "/api/guilds/" + gid + "/7tv", { as: "sticker", link: e.id, name: nm.slice(0, 30), fit: fitSel.value })
@@ -849,10 +883,11 @@
           return n + "." + ext;
         };
         var names = d.items.map(function (it) { return unique(it.name, it.ext); });
-        var direct = true, done = 0, failed = [], i = 0;
+        var direct = true, done = 0, failed = [], gone = [], i = 0;
         var get = function (it) {
           var viaProxy = function () {
             return fetch("/api/export/file?" + qs + "&f=" + encodeURIComponent(it.file)).then(function (r) {
+              if (r.status === 404) { var g = new Error("gone"); g.gone = true; throw g; }
               if (!r.ok) throw new Error("HTTP " + r.status);
               return r.blob();
             });
@@ -873,7 +908,7 @@
           if (i >= d.items.length) return Promise.resolve();
           var k = i++;
           return get(d.items[k]).then(function (b) { zip.file(names[k], b); })
-            .catch(function () { failed.push(names[k]); })
+            .catch(function (e) { (e && e.gone ? gone : failed).push(names[k]); })   // gone: deleted since the list was made
             .then(function () {
               done++;
               fill.style.width = Math.round(done * 90 / d.items.length) + "%";
@@ -891,9 +926,10 @@
         }).then(function (b) {
           blob = b; fileName = d.guild.file + "-" + what + ".zip";
           fill.style.width = "100%";
-          var ok = d.items.length - failed.length;
+          var ok = d.items.length - failed.length - gone.length;
           sub.textContent = "Done: " + ok + " " + what + " in " + fileName + " (" + Math.max(1, Math.round(b.size / 1024)).toLocaleString("en-US") + " KB).";
           if (d.list_age_seconds > 20) log.appendChild(el("div", { class: "faint", text: "The list is from " + Math.round(d.list_age_seconds / 60 + 0.4) + " min ago (it's shared for 5 minutes to keep the bot fast), so very new " + what + " may be missing." }));
+          if (gone.length) log.appendChild(el("div", { class: "faint", text: gone.length + " " + (gone.length === 1 ? "was" : "were") + " deleted from the server a moment ago, so " + (gone.length === 1 ? "it isn't" : "they aren't") + " in the ZIP: " + gone.slice(0, 20).join(", ") + (gone.length > 20 ? " …" : "") }));
           if (failed.length) log.appendChild(el("div", { class: "bad", text: "Couldn't download " + failed.length + ": " + failed.slice(0, 20).join(", ") + (failed.length > 20 ? " …" : "") }));
           again.hidden = false;
           save();
@@ -908,6 +944,15 @@
   // ------------------------------------------------------------ changelog (website + bot)
   // Newest first. Add an entry for every change to the website or the bot that people can see.
   var WEB_CHANGES = [
+    { date: "2026-12-01", title: "Sticker and download fixes", items: [
+      ["fix", "Animated PNG stickers you upload stay animated (before, they could become a still picture)."],
+      ["fix", "Animated WebP files get a clear message instead of quietly becoming a still sticker: turn them into a GIF first."],
+      ["fix", "Animated 7TV stickers answer faster, and the page tells you up front that long ones may be too big for Discord."],
+      ["fix", "Lottie stickers show a label instead of a broken picture."],
+      ["fix", "Big ZIP downloads no longer stop halfway when they take longer than the link time."],
+      ["fix", "Emotes deleted a moment ago are left out of the ZIP quietly, instead of showing as errors."],
+      ["fix", "“Add the bot to a server” on the start page works right away, even before the page has finished loading."],
+    ] },
     { date: "2026-11-30", title: "Stickers, Fit and ZIP downloads", items: [
       ["new", "Add stickers on the website: paste a 7TV link to make it a 320 × 320 sticker, or drop your own pictures. Browse 7TV has an “Add as sticker” button too."],
       ["new", "Fit: choose Fill, Stretch, Bars or Crop when you add an emote or sticker, with the same names as the desktop app. Fill only stretches a little; Bars never cuts anything off; Crop trims the edges."],

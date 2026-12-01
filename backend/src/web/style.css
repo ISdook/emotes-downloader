@@ -227,6 +227,10 @@ select:focus { border-color: var(--accent); }
 .exporter .bar .track { height: 10px; }
 .exporter .fill { transition: width .2s; }
 
+/* Lottie stickers have no picture */
+.emo .lottie { width: 96px; height: 96px; display: flex; align-items: center; justify-content: center; margin: 0 auto;
+  border: 1px dashed var(--border); border-radius: 12px; color: var(--faint); font-size: 12px; font-weight: 700; }
+
 /* fit + options row under the add boxes */
 .optrow { margin-top: 10px; gap: 12px; }
 .optrow .check { margin: 0; }
