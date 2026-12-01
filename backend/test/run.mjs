@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { pollAuditLogs } from "../src/audit.js";
+import { signExport, exportQuery, verifyExport } from "../src/guildcfg.js";
 import { cutWithImages, MAX_IMAGE_JOBS, cfFit, squareWithImages, STICKER_STEPS } from "../src/pieces.js";
 
 const BACK = fileURLToPath(new URL("..", import.meta.url));
@@ -334,6 +335,33 @@ try {
     const still2 = await fetch(`${W}/api/me`, { headers: { cookie: `ed_session=${tok.nobody}` } });
     check("logout: GET and other sites can't log you out", g.status !== 302 && still.status === 200 && x.status === 403 && still2.status === 200,
       `${g.status} ${still.status} ${x.status} ${still2.status}`);
+  }
+
+  // --- the start page's "Add the bot" link works before the page script runs
+  {
+    const inv = await fetch(`${W}/api/invite`, { redirect: "manual" });
+    check("/api/invite redirects to the bot invite", inv.status === 302 && /discord\.com\/oauth2\/authorize/.test(inv.headers.get("location") || ""),
+      `${inv.status} ${inv.headers.get("location")}`);
+  }
+
+  // --- export links: files still load a while after the link ends (big, slow ZIPs), the list doesn't
+  {
+    const fenv = { DISCORD_CLIENT_SECRET: "client-secret-test-1234567890" };
+    const old = await signExport(fenv, { type: "emotes", guild: G, uid: U.owner }, -2);          // ended 2 minutes ago
+    const ps = new URLSearchParams(exportQuery(old));
+    const listCheck = await verifyExport(fenv, ps);
+    const fileCheck = await verifyExport(fenv, ps, 30 * 60);
+    check("export: an ended link still serves files (grace), not the list", !!listCheck.error && !!fileCheck.link,
+      JSON.stringify({ listCheck, fileCheck }));
+  }
+
+  // --- 7TV stickers: a size that is far too big skips the next one (fewer image jobs, faster answer)
+  {
+    const sizes = [];
+    const fakeImg = { input: () => { let sz = 0; const h = { transform: (o) => { if (o.width) sz = o.width; return h; },
+      output: async () => { sizes.push(sz); return { response: () => new Response(new Uint8Array(sz === 160 ? 300 * 1024 : 2000 * 1024)) }; } }; return h; } };
+    const sq = await squareWithImages(fakeImg, new Uint8Array(10), { animated: true, limit: 512 * 1024, steps: STICKER_STEPS, format: "image/gif" });
+    check("sticker: way too big at 320 skips 240 and goes to 160", sq.size === 160 && sizes.join(",") === "320,160", sizes.join(","));
   }
 
   // --- busy server: more audit log entries than the cron can read in one run (fake DB + API, no Worker)

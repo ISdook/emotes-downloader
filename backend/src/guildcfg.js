@@ -152,7 +152,9 @@ export function exportQuery(p) {
 }
 
 // Returns the link's fields when the signature is right and it hasn't expired, else a reason string.
-export async function verifyExport(env, params) {
+// graceSeconds: extra time after the link's end. The ZIP page loads the list once while the link is valid,
+// then fetches files; a big, slow download through the file proxy can go past the link's end.
+export async function verifyExport(env, params, graceSeconds = 0) {
   const p = {
     type: params.get("type") || "", guild: params.get("guild") || "", uid: params.get("uid") || "",
     exp: params.get("exp") || "", sig: params.get("sig") || "",
@@ -164,7 +166,7 @@ export async function verifyExport(env, params) {
   const sig = Uint8Array.from(atob(p.sig.replace(/-/g, "+").replace(/_/g, "/") + "="), (c) => c.charCodeAt(0));
   const ok = await crypto.subtle.verify("HMAC", await hmacKey(env), sig, enc.encode(exportPayload(p)));
   if (!ok) return { error: "This download link isn't valid. Run the command again in Discord." };
-  if (Number(p.exp) * 1000 < Date.now()) {
+  if ((Number(p.exp) + graceSeconds) * 1000 < Date.now()) {
     return { error: `This download link expired (links work for ${EXPORT_MINUTES} minutes). Run the command again in Discord.` };
   }
   return { link: p };

@@ -127,7 +127,8 @@ export async function squareWithImages(images, bytes, { fit = "pad", animated, l
   format = format || (animated ? ANIM_FORMAT : "image/png");
   steps = steps || (animated ? ANIM_STEPS : STILL_STEPS);
   let last = 0;
-  for (const { size, quality } of steps) {
+  for (let s = 0; s < steps.length; s++) {
+    const { size, quality } = steps[s];
     const res = await images
       .input(new Response(bytes).body)
       .transform(fitTransform(fit, size, size))
@@ -135,6 +136,7 @@ export async function squareWithImages(images, bytes, { fit = "pad", animated, l
     const out = new Uint8Array(await res.response().arrayBuffer());
     last = out.length;
     if (out.length <= limit) return { bytes: out, mime: format, size };
+    if (out.length > limit * 1.8 && s < steps.length - 2) s++;     // way too big: the next size can't fit either
   }
   throw new Error(`still ${Math.round(last / 1024)} KB at the smallest size`);
 }
