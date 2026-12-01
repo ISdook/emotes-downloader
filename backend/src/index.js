@@ -182,10 +182,19 @@ async function discord(env, method, path, opts = {}) {
   }
   const url = path.startsWith("http") ? path : (env.DISCORD_API || "https://discord.com/api/v10") + path;
   for (let attempt = 0; ; attempt++) {
-    const r = await fetch(url, { method, headers, body });
-    const text = await r.text();
+    // A dropped connection (fetch or reading the answer throws) used to become a 500 "something went wrong
+    // on our side". It's Discord's side: say so. Not retried, because an upload may have worked anyway.
+    let r, text;
+    try {
+      r = await fetch(url, { method, headers, body });
+      text = await r.text();
+    } catch {
+      return { status: 502, data: { message: "Couldn't reach Discord (the connection dropped). Please try again in a moment."
+        + (method === "POST" ? " If you were adding something, check the server first: it may have been added anyway." : ""), code: "network" } };
+    }
     let data = null;
-    try { data = text ? JSON.parse(text) : null; } catch { data = { message: text.slice(0, 200) }; }
+    // Not JSON (an HTML error page from a proxy): never show the page itself to people.
+    try { data = text ? JSON.parse(text) : null; } catch { data = { message: `Discord answered ${r.status}. Please try again in a moment.` }; }
     if (r.status === 429) {
       const wait = Number((data && data.retry_after) || r.headers.get("retry-after") || 1);
       if (wait <= 2 && attempt < 2 && !opts.formData) {          // short waits: just wait here
@@ -683,14 +692,43 @@ function sevenTvId(link) {
 }
 
 // Reads a 7TV emote: its name, whether it moves, and the files 7TV has for it.
+// 7TV GET with retries: a rate limit (429) or a busy 7TV (5xx) or a dropped connection is tried again
+// (2 more times, waiting Retry-After ≤ 2 s or 0.4 / 0.8 s). Few retries: every try is one of the Worker's
+// 50 subrequests, and a cut emote needs most of them.
+async function sevenTvGet(url, tries = 3) {
+  let last = null;
+  for (let i = 0; i < tries; i++) {
+    if (i) await new Promise((res) => setTimeout(res, last && last.wait ? last.wait : 400 * i));
+    let r;
+    try {
+      r = await fetch(url, { headers: { "User-Agent": "EmotesDownloader" } });
+    } catch {
+      last = { status: 0 };
+      continue;
+    }
+    if (r.status === 429 || r.status >= 500) {
+      const ra = Number(r.headers.get("retry-after"));
+      last = { status: r.status, wait: ra > 0 ? Math.min(2, ra) * 1000 + 100 : 0 };
+      continue;
+    }
+    return r;
+  }
+  return { ok: false, status: last ? last.status || 502 : 502, headers: new Headers() };
+}
+
 async function sevenTvLookup(env, link) {
   const id = sevenTvId(link);
   if (!id) fail(400, "Paste a 7TV emote link, like https://7tv.app/emotes/01FD667N200009ZAD9VPCVD4JX");
-  const r = await fetch(`${env.SEVENTV_API || "https://7tv.io/v3"}/emotes/${id}`, { headers: { "User-Agent": "EmotesDownloader" } })
-    .catch(() => fail(502, "Couldn't reach 7TV. Try again in a moment."));
+  const r = await sevenTvGet(`${env.SEVENTV_API || "https://7tv.io/v3"}/emotes/${id}`);
   if (r.status === 404) fail(404, "7TV doesn't have this emote.");
+  if (r.status === 429) fail(502, "7TV says there are too many requests right now. Try again in a minute.");
   if (!r.ok) fail(502, "Couldn't reach 7TV. Try again in a moment.");
-  const e = await r.json();
+  let e;
+  try {
+    e = await r.json();
+  } catch {
+    fail(502, "7TV sent a broken answer. Try again in a moment.");
+  }
   const host = e.host || {};
   const fmt = e.animated ? "GIF" : "PNG";
   const files = (host.files || []).filter((f) => String(f.format || "").toUpperCase() === fmt
@@ -702,9 +740,19 @@ async function sevenTvLookup(env, link) {
 }
 
 async function sevenTvFile(info, file) {
-  const f = await fetch(`${info.base}/${file.name}`).catch(() => fail(502, "Couldn't download the emote from 7TV."));
-  if (!f.ok) fail(502, "Couldn't download the emote from 7TV.");
-  return new Uint8Array(await f.arrayBuffer());
+  const url = `${info.base}/${file.name}`;
+  for (let i = 0; i < 2; i++) {             // a file cut off in the middle is downloaded once more
+    const f = await sevenTvGet(url);
+    if (!f.ok) fail(502, "Couldn't download the emote from 7TV.");
+    try {
+      const buf = new Uint8Array(await f.arrayBuffer());
+      const want = Number(f.headers.get("content-length"));
+      if (!(want > 0 && buf.length < want)) return buf;
+    } catch {
+      // the connection dropped while reading: try again
+    }
+  }
+  fail(502, "The download from 7TV was cut off. Try again in a moment.");
 }
 
 // Turns a 7TV emote into what gets uploaded: one emoji, or several pieces for a wide emote.

@@ -45,6 +45,7 @@ const channels = [
   { id: "600000000000000005", name: "Voice", type: 2, position: 5, permission_overwrites: [] },
 ];
 let audit = [];           // newest first, like Discord
+const chaosHits = {};
 let nextId = 700000000000000000n;
 const sent = [];          // messages posted to channels
 const log = [];
@@ -69,6 +70,7 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://x");
   const p = url.pathname.replace(/^\/api\/v10/, "");
   const M = req.method;
+  const rest0 = (/^\/guilds\/\d+(\/.*)?$/.exec(p) || [])[1] || "";
   log.push({ M, p: p + url.search, auth: req.headers.authorization || "", body: body.slice(0, 300) });
   let m;
 
@@ -81,7 +83,35 @@ const server = http.createServer(async (req, res) => {
     audit.unshift(e);
     return send(res, 200, e);
   }
+  if (p === "/_seed" && M === "POST") {             // stress.mjs: many emojis / stickers with awkward names
+    const q = JSON.parse(body);
+    const en = ["KEKW", "kekw", "CON", "nul", "emote", "KEKW", "x".repeat(32), "aux"];
+    const sn = ["dance/party", "CON", "Ünïcode ✓", "...", "a".repeat(120), "😀😀", "wave", "WAVE", "com1", " spaced "];
+    for (let i = 0; i < (q.emojis || 0); i++) emojis.push({ id: snow(), name: en[i % en.length], animated: i % 3 === 0 });
+    for (let i = 0; i < (q.stickers || 0); i++) stickers.push({ id: snow(), name: sn[i % sn.length], format_type: [1, 2, 3, 4][i % 4] });
+    return send(res, 200, { emojis: emojis.length, stickers: stickers.length });
+  }
   if (p === "/_state") return send(res, 200, { emojis, stickers, lastEmoji, lastSticker });
+
+  // --- chaos (stress.mjs): 01C429… = 7TV says 429 twice, 01CJSN… = broken JSON, 01CTRC… = the file is cut
+  //     off, 01C503… = the file answers 503 once. Counted per path.
+  chaosHits[p] = (chaosHits[p] || 0) + 1;
+  if ((m = /^\/v3\/emotes\/(01C(429|JSN)[0-9A-Z]{18,20})$/.exec(p))) {
+    if (m[2] === "429" && chaosHits[p] <= 2) { res.writeHead(429, { "retry-after": "1", "content-type": "application/json" }); return res.end("{}"); }
+    if (m[2] === "JSN") { res.writeHead(200, { "content-type": "application/json" }); return res.end('{"id": "x", "name": "half'); }
+  }
+  if (p.startsWith("/cdn/01CTRC")) {
+    res.writeHead(200, { "content-type": "image/png", "content-length": String(PNG.length + 5000) });
+    res.write(PNG.subarray(0, 40));
+    return setTimeout(() => res.destroy(), 50);
+  }
+  if (p.startsWith("/cdn/01C503") && chaosHits[p] <= 1) { res.writeHead(503); return res.end("busy"); }
+  if (rest0 === "/emojis" && M === "POST" && /"name":"drop/.test(body) && (chaosHits["drop"] = (chaosHits["drop"] || 0) + 1)) {
+    return req.socket.destroy();                                        // Discord's connection drops
+  }
+  if (rest0 === "/emojis" && M === "POST" && /"name":"boom/.test(body)) {
+    res.writeHead(502, { "content-type": "text/html" }); return res.end("<html>502 Bad Gateway</html>");
+  }
 
   // --- 7TV
   if ((m = /^\/v3\/emotes\/([0-9A-Za-z]{24,26})$/.exec(p))) {

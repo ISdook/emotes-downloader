@@ -877,6 +877,8 @@
         var used = {};
         var unique = function (name, ext) {          // KEKW.png, KEKW_2.png, … (Windows ignores case)
           var base = (String(name || "").replace(/[\u0000-\u001f<>:"\/\\|?*]+/g, "_").replace(/^[ .]+|[ .]+$/g, "").slice(0, 80)) || "item";
+          // CON, NUL, COM1…: Windows can't unzip a file with a device name (with any extension)
+          if (/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i.test(base.split(".")[0].trim())) base += "_";
           var n = base, k = 2;
           while (used[(n + "." + ext).toLowerCase()]) n = base + "_" + k++;
           used[(n + "." + ext).toLowerCase()] = true;
@@ -884,16 +886,31 @@
         };
         var names = d.items.map(function (it) { return unique(it.name, it.ext); });
         var direct = true, done = 0, failed = [], gone = [], i = 0;
+        // Discord's CDN (or our proxy) can say 429 "slow down" or be busy (5xx) when a big server is downloaded:
+        // wait (Retry-After, at most 5 s, else 0.5 / 1 / 2 s) and try again, up to 4 times, before giving up.
+        var pause = function (ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); };
+        var retrying = function (doFetch, tries) {
+          var attempt = function (n) {
+            return doFetch().then(function (r) {
+              if ((r.status === 429 || r.status >= 500) && n < tries - 1) {
+                var ra = Number(r.headers.get("retry-after"));
+                return pause(ra > 0 ? Math.min(5, ra) * 1000 + 100 : 500 * Math.pow(2, n)).then(function () { return attempt(n + 1); });
+              }
+              return r;
+            });
+          };
+          return attempt(0);
+        };
         var get = function (it) {
           var viaProxy = function () {
-            return fetch("/api/export/file?" + qs + "&f=" + encodeURIComponent(it.file)).then(function (r) {
+            return retrying(function () { return fetch("/api/export/file?" + qs + "&f=" + encodeURIComponent(it.file)); }, 3).then(function (r) {
               if (r.status === 404) { var g = new Error("gone"); g.gone = true; throw g; }
               if (!r.ok) throw new Error("HTTP " + r.status);
               return r.blob();
             });
           };
           if (!direct) return viaProxy();
-          return fetch(it.url, { mode: "cors", credentials: "omit" }).then(function (r) {
+          return retrying(function () { return fetch(it.url, { mode: "cors", credentials: "omit" }); }, 4).then(function (r) {
             if (!r.ok) { var e = new Error("HTTP " + r.status); e.http = true; throw e; }
             return r.blob();
           }, function () {
@@ -944,6 +961,11 @@
   // ------------------------------------------------------------ changelog (website + bot)
   // Newest first. Add an entry for every change to the website or the bot that people can see.
   var WEB_CHANGES = [
+    { date: "2026-12-01", title: "More reliable downloads and adding", items: [
+      ["fix", "Server ZIP downloads no longer miss files when Discord says \u201cslow down\u201d: the page waits and tries again."],
+      ["fix", "ZIPs never contain names Windows can't unzip, like CON or NUL (they get a _ added)."],
+      ["fix", "Adding from 7TV tries again when 7TV is busy or the download is cut off, and says clearly when 7TV or Discord is the problem."],
+    ] },
     { date: "2026-12-01", title: "Sticker and download fixes", items: [
       ["fix", "Animated PNG stickers you upload stay animated (before, they could become a still picture)."],
       ["fix", "Animated WebP files get a clear message instead of quietly becoming a still sticker: turn them into a GIF first."],
