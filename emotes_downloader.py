@@ -16,6 +16,8 @@ Run with no arguments for the window, or use the command line:
 
 import argparse
 import base64
+import errno
+import http.client
 import io
 import json
 import math
@@ -26,6 +28,7 @@ import subprocess
 import sys
 from collections import OrderedDict
 import shutil
+import socket
 import tempfile
 import threading
 import time
@@ -35,12 +38,12 @@ import urllib.request
 from pathlib import Path
 
 try:
-    from PIL import Image, ImageChops, ImageSequence, ImageStat
+    from PIL import Image, ImageChops, ImageSequence, ImageStat, UnidentifiedImageError
 except ImportError:  # pragma: no cover
     print("Pillow is missing. Install it with:  python -m pip install pillow")
     sys.exit(1)
 
-__version__ = "1.14.2"
+__version__ = "1.14.3"
 UA = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) emotes-downloader/{__version__}"
 GITHUB_REPO = "ISdook/emotes-downloader"
 PORTABLE_ASSET = "Emotes-Downloader-Portable.exe"
@@ -122,17 +125,59 @@ class NotFound(RuntimeError):
     pass
 
 
-def http_get(url, timeout=30, site="7TV", accept="*/*"):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
+RETRY_HTTP = (408, 425, 429, 500, 502, 503, 504)   # worth asking again: rate limits and busy servers
+
+
+def _retry_wait(attempt, retry_after=None, cap=10.0):
+    """Seconds to wait before try number attempt + 1: the server's Retry-After (≤ cap), else 0.5, 1, 2…"""
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read()
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise NotFound(f"Not found on {site} (404): {url}") from None
-        raise RuntimeError(f"{site} returned HTTP {e.code} for {url}") from None
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"Couldn't reach {site} ({e.reason}). Check your internet connection.") from None
+        if retry_after is not None and float(retry_after) >= 0:
+            return min(cap, float(retry_after)) + 0.1
+    except (TypeError, ValueError):
+        pass
+    return min(cap, 0.5 * 2 ** attempt)
+
+
+def http_get(url, timeout=30, site="7TV", accept="*/*", retries=3):
+    """GET with retries. A rate limit (429), a busy server (5xx), a dropped connection or a file that was cut
+    off is tried again (up to `retries` times, waiting longer each time; a timeout only once more, so a dead
+    connection doesn't keep you waiting for minutes). Every failure ends as RuntimeError (NotFound for 404)
+    with a message for people, never a raw socket / http.client error."""
+    timeouts = 0
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = r.read()
+                want = r.headers.get("Content-Length")
+                if want and want.isdigit() and len(data) < int(want):      # connection closed early
+                    raise http.client.IncompleteRead(data, int(want) - len(data))
+                return data
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise NotFound(f"Not found on {site} (404): {url}") from None
+            if e.code in RETRY_HTTP and attempt < retries:
+                time.sleep(_retry_wait(attempt, e.headers.get("Retry-After") if e.headers else None))
+                continue
+            if e.code == 429:
+                raise RuntimeError(f"{site} says there were too many downloads at once. Wait a minute and "
+                                   "try again.") from None
+            raise RuntimeError(f"{site} returned HTTP {e.code} for {url}") from None
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            reason = getattr(e, "reason", None) or e
+            timed_out = isinstance(reason, (TimeoutError, socket.timeout)) or isinstance(e, (TimeoutError, socket.timeout))
+            timeouts += timed_out
+            if attempt < retries and (not timed_out or timeouts < 2):
+                time.sleep(_retry_wait(attempt))
+                continue
+            if timed_out:
+                raise RuntimeError(f"{site} didn't answer in time. Check your internet connection and try "
+                                   "again.") from None
+            if isinstance(e, (http.client.IncompleteRead, ConnectionError, http.client.HTTPException)):
+                raise RuntimeError(f"The download from {site} was cut off. Check your internet connection and "
+                                   "try again.") from None
+            raise RuntimeError(f"Couldn't reach {site} ({reason}). Check your internet connection.") from None
+    raise RuntimeError(f"Couldn't reach {site}. Check your internet connection.")
 
 
 def api_json(path):
@@ -301,13 +346,27 @@ def download_emote(ref):
 # --------------------------------------------------------------------------
 
 def load_frames(data):
-    """Decode GIF / WebP / PNG / AVIF bytes into [(RGBA image, duration_ms)]."""
-    im = Image.open(io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data)
+    """Decode GIF / WebP / PNG / AVIF bytes into [(RGBA image, duration_ms)].
+    A file that isn't a picture gives a RuntimeError people can read (not Pillow's "<_io.BytesIO …>");
+    an animation that's cut off part way keeps the frames that could be read."""
+    if isinstance(data, (bytes, bytearray)) and not data:
+        raise RuntimeError("The file is empty (0 bytes). It may not have finished downloading or copying.")
+    try:
+        im = Image.open(io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data)
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as e:
+        raise RuntimeError("This file isn't a picture the app can read, or it's damaged. "
+                           "Try downloading or exporting it again.") from e
     frames = []
-    for f in ImageSequence.Iterator(im):
-        rgba = f.convert("RGBA").copy()  # decodes the frame (fills info["duration"])
-        d = f.info.get("duration") or im.info.get("duration") or 100
-        frames.append((rgba, max(20, int(d))))
+    try:
+        for f in ImageSequence.Iterator(im):
+            rgba = f.convert("RGBA").copy()  # decodes the frame (fills info["duration"])
+            d = f.info.get("duration") or im.info.get("duration") or 100
+            frames.append((rgba, max(20, int(d))))
+    except (OSError, ValueError, SyntaxError, EOFError) as e:
+        if not frames:
+            raise RuntimeError("This picture is damaged or cut off, so it can't be opened. "
+                               "Try downloading it again.") from e
+        # cut off after some frames: keep what's there (better than nothing)
     if not frames:
         raise RuntimeError("The image has no frames.")
     return frames
@@ -337,7 +396,7 @@ def sanitize_name(name, reserve_digits=0):
         n = re.sub(r"[^A-Za-z0-9_]", "_", name).strip("_") or "emote"
         if len(n) < 2:
             n = n + "_"
-        return n[: 32 - reserve_digits]
+        return _not_reserved(n[: 32 - reserve_digits], reserve_digits)
     plain = "".join(ch for ch in unicodedata.normalize("NFKD", name) if not unicodedata.combining(ch))
     latin = "".join(ARABIC_LATIN.get(ch, ch) for ch in plain)
     n = re.sub(r"[^A-Za-z0-9_]", "_", latin).strip("_")
@@ -348,8 +407,73 @@ def sanitize_name(name, reserve_digits=0):
     return f"{n}_{tag}"
 
 
+# Names Windows keeps for devices: "CON.gif" or a folder "NUL" can't be made (older Windows even writes
+# "CON.gif" to the console, so the file is silently lost). COM¹ etc. count too (NFKD turns them into COM1).
+WIN_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def _not_reserved(n, reserve_digits=0):
+    """CON → CON_. With piece numbers coming (reserve_digits), COM / LPT too: COM + 1 would be COM1."""
+    up = n.upper()
+    if up in WIN_RESERVED or (reserve_digits and up in ("COM", "LPT")):
+        n = n + "_"
+    return n
+
+
 def folder_name(title):
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title or "").strip(" .") or "emotes"
+    """A set's folder name: no characters Windows forbids, no device names, at most 80 characters (the
+    whole path must stay under Windows' 260 limit, with the emote files inside)."""
+    n = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", title or "").strip(" .")
+    n = n[:80].rstrip(" .") or "emotes"
+    if n.split(".")[0].strip().upper() in WIN_RESERVED:
+        n += "_"
+    return n
+
+
+def _save_error(e, path):
+    """A message people can act on for a failed save (instead of "[Errno 28] …")."""
+    code = getattr(e, "errno", None)
+    folder = Path(path).parent
+    if code == errno.ENOSPC:
+        return f"The disk is full, so {Path(path).name} couldn't be saved. Free some space or pick another folder in Settings → Saving."
+    if code in (errno.EROFS, errno.EACCES, errno.EPERM) or isinstance(e, PermissionError):
+        return (f"Can't save to {folder}: this folder is read-only or Windows doesn't allow the app to write there. "
+                "Pick another folder in Settings → Saving (for example Documents).")
+    if code == errno.ENAMETOOLONG or (sys.platform.startswith("win") and len(str(path)) >= 259):
+        return "The folder path is too long for Windows. Pick a shorter save folder in Settings → Saving."
+    return f"Couldn't save {Path(path).name} in {folder}: {getattr(e, 'strerror', None) or e}"
+
+
+def write_file(path, data, tries=8):
+    """Save a file safely: write a temporary file next to it, then swap it in (os.replace). A full disk or
+    a crash never leaves a half-written emote, and two saves of the same emote at once can't mix. On
+    Windows, a file that's open in another program (Discord, a browser, antivirus scanning it) can't be
+    replaced for a moment: that's retried for about 4 seconds before giving up."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}.part")
+    try:
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+        except OSError as e:
+            raise RuntimeError(_save_error(e, path)) from e
+        for attempt in range(tries):
+            try:
+                os.replace(tmp, path)
+                return path
+            except PermissionError as e:
+                if attempt == tries - 1:
+                    raise RuntimeError(f"Couldn't save {path.name}: the file is open in another program. Close it "
+                                       "(or wait a moment) and save again.") from e
+                time.sleep(0.1 * (attempt + 1))
+            except OSError as e:
+                raise RuntimeError(_save_error(e, path)) from e
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
 
 
 def auto_grid(w, h):
@@ -506,19 +630,28 @@ def encode_gif(frames, colors=256, step=1, scale=1.0, thresh=0):
                     disposal=1, transparency=tindex, optimize=False)
         return buf.getvalue()
 
-    pal_img, pal, n = _palette([p[0] for p in preps], min(colors, 255) if any_t else min(colors, 256))
+    # 254 colours when there's transparency: slot n is "see-through", slot n + 1 is a spare see-through
+    # slot for frames that are completely empty (see below).
+    pal_img, pal, n = _palette([p[0] for p in preps], min(colors, 254) if any_t else min(colors, 256))
     tindex = n  # first free slot after the real colours
     out = []
-    for rgb, tmask, _ in preps:
+    for i, (rgb, tmask, _) in enumerate(preps):
         q = rgb.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
         if any_t:
             q.putpalette(pal + [0, 0, 0] * (256 - n))
             q.paste(tindex, mask=tmask)
             q.info["transparency"] = tindex
+            if i and tmask.getextrema() == (255, 255):
+                # A completely see-through frame (a blink, or a piece of a wide emote that's empty for a
+                # moment) matches Pillow's cleared background exactly. Pillow then writes a second GIF
+                # header in the middle of the file, and browsers / Discord stop playing there (or reject the
+                # file). Drawn with its own see-through colour, it's an ordinary full-size empty frame.
+                q.paste(tindex + 1, (0, 0, *q.size))
+                q.info["transparency"] = tindex + 1
         out.append(q)
     kw = dict(save_all=True, append_images=out[1:], duration=durations, loop=0, disposal=2, optimize=False)
     if any_t:
-        kw.update(transparency=tindex, background=tindex)
+        kw.update(background=tindex)       # the see-through colour comes from each frame (info["transparency"])
     out[0].save(buf, "GIF", **kw)
     return buf.getvalue()
 
@@ -934,8 +1067,11 @@ BACKEND_URL = "https://emotes-downloader.isdook.workers.dev"
 PUBLIC_CLIENT_ID = "1575959367180881950"     # the public "Emotes Downloader" bot (not a secret)
 
 
-def backend_request(method, path, session=None, json_body=None, form=None, files=None, on_wait=None, timeout=60):
-    """Call the Emotes Downloader backend. Same errors as discord_request (DiscordError with status / code)."""
+def backend_request(method, path, session=None, json_body=None, form=None, files=None, on_wait=None, timeout=60,
+                    cancel=None):
+    """Call the Emotes Downloader backend. Same errors as discord_request (DiscordError with status / code).
+    cancel: a function that returns True when the user pressed Stop; a rate-limit wait ends right away then.
+    Every failure is a DiscordError with a readable message (never a raw JSON / socket error)."""
     url = BACKEND_URL + path
     headers = {"User-Agent": f"EmotesDownloader/{__version__}", "Accept": "application/json"}
     if session:
@@ -952,7 +1088,11 @@ def backend_request(method, path, session=None, json_body=None, form=None, files
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 body = r.read()
+            try:
                 return json.loads(body) if body else {}
+            except ValueError:
+                raise DiscordError("The Emotes Downloader server sent an answer the app can't read. "
+                                   "Try again in a moment.", 502) from None
         except urllib.error.HTTPError as e:
             raw = e.read()
             try:
@@ -967,12 +1107,27 @@ def backend_request(method, path, session=None, json_body=None, form=None, files
             if e.code == 429 and 0 < err.retry_after <= 90 and attempt < 3:
                 if on_wait:
                     on_wait(err.retry_after)
-                time.sleep(err.retry_after + 0.3)
+                # wait in small steps so Stop works at once (it used to wait up to 90 s, three times)
+                end = time.monotonic() + err.retry_after + 0.3
+                while time.monotonic() < end:
+                    if cancel is not None and cancel():
+                        raise err from None
+                    time.sleep(min(0.25, max(0.0, end - time.monotonic())))
                 continue
             raise err from None
         except urllib.error.URLError as e:
-            raise DiscordError(f"Couldn't reach the Emotes Downloader server ({e.reason}). "
+            reason = e.reason
+            if isinstance(reason, (TimeoutError, socket.timeout)):
+                raise DiscordError("The Emotes Downloader server didn't answer in time. Check your internet "
+                                   "connection and try again.") from None
+            raise DiscordError(f"Couldn't reach the Emotes Downloader server ({reason}). "
                                "Check your internet connection.") from None
+        except (http.client.HTTPException, ConnectionError, TimeoutError, socket.timeout) as e:
+            # The connection broke after the request was sent: an upload may have worked anyway.
+            what = "didn't answer in time" if isinstance(e, (TimeoutError, socket.timeout)) else "connection was cut off"
+            raise DiscordError(f"The Emotes Downloader server {what}. Check your internet connection. If you "
+                               "were adding something, check the server before sending it again: it may "
+                               "have been added anyway.", 0, "connection") from None
     raise DiscordError("The Emotes Downloader server didn't answer.")
 
 
@@ -1044,7 +1199,7 @@ class PublicLink:
             pass
         self.forget()
 
-    def _call(self, method, path, **kw):
+    def _call(self, method, path, **kw):        # kw: json_body, form, files, on_wait, timeout, cancel
         if not self.connected():
             raise DiscordError("Log in with Discord first (Discord settings).", 401)
         try:
@@ -1083,18 +1238,19 @@ class PublicLink:
         self._guild_cache[gid] = info
         return info
 
-    def add_emoji(self, gid, name, data, ext, on_wait=None):
+    def add_emoji(self, gid, name, data, ext, on_wait=None, cancel=None):
         uri = f"data:image/{'gif' if ext == 'gif' else 'png'};base64," + base64.b64encode(data).decode()
-        r = self._call("POST", f"/api/guilds/{gid}/emojis", json_body={"name": name, "image": uri}, on_wait=on_wait)
+        r = self._call("POST", f"/api/guilds/{gid}/emojis", json_body={"name": name, "image": uri}, on_wait=on_wait,
+                       cancel=cancel)
         self._guild_cache.pop(gid, None)
         return r.get("emoji")
 
-    def add_sticker(self, gid, name, data, ext, on_wait=None, tags="grinning"):
+    def add_sticker(self, gid, name, data, ext, on_wait=None, tags="grinning", cancel=None):
         name = name[:30] if len(name) >= 2 else name + "_"
         # fixed file name: the sticker's own name can hold " or other characters that would break the upload
         files = {"file": (f"sticker.{'gif' if ext == 'gif' else 'png'}", data, "image/gif" if ext == "gif" else "image/png")}
         r = self._call("POST", f"/api/guilds/{gid}/stickers", form={"name": name, "tags": tags}, files=files,
-                       on_wait=on_wait)
+                       on_wait=on_wait, cancel=cancel)
         self._guild_cache.pop(gid, None)
         return r.get("sticker")
 
@@ -1134,18 +1290,21 @@ def make_emote(frames, name, out_dir, mode="none", cols=1, rows=1, tile=128,
         base = sanitize_name(name, len(str(count)))
         names = [f"{base}{i}" for i in range(1, count + 1)]
         folder = out_dir / base
-    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise RuntimeError(_save_error(e, folder / "x")) from e
 
     files = []
     for nm, b in zip(names, data):
         p = folder / f"{nm}.{ext}"
-        p.write_bytes(b)
+        write_file(p, b)
         files.append((p, len(b)))
 
     paste = "\n".join("".join(f":{names[r * cols + c]}:" for c in range(cols)) for r in range(rows))
     if original:
         raw, raw_ext = original
-        (folder / f"{base}_original.{raw_ext}").write_bytes(raw)
+        write_file(folder / f"{base}_original.{raw_ext}", raw)
     return dict(files=files, paste=paste, note=note, folder=folder, grid=(cols, rows))
 
 
@@ -1269,6 +1428,9 @@ def download(url, progress=None, timeout=60):
         raise RuntimeError(f"GitHub returned HTTP {e.code} for {url}") from None
     except urllib.error.URLError as e:
         raise RuntimeError(f"Couldn't reach GitHub ({e.reason}).") from None
+    except (http.client.HTTPException, ConnectionError, TimeoutError, socket.timeout):
+        raise RuntimeError("The download from GitHub was cut off or stopped answering. Check your internet "
+                           "connection and try again.") from None
 
 
 def _detached():
@@ -4862,22 +5024,28 @@ def run_gui(start_hidden=False):
             def job():
                 ok = over = bad = 0
                 for k, it in enumerate(items, 1):
+                    # set here, not inside the queued UI call: that call can run after this file is already
+                    # done, and used to turn its finished "done" / "error" back into "working" for good
+                    it["status"] = "working"
                     self.ui(lambda k=k, it=it: (self.say(f"Converting {k}/{len(items)}: {it['name']}", "busy"),
-                                                it.update(status="working"), self._conv_update_row(it)))
+                                                self._conv_update_row(it)))
                     try:
                         frames = it["frames"]                # local copy: a preview may free it["frames"]
                         if frames is None:
                             frames = it["frames"] = load_any(it["path"])
                         res = it.get("result") or convert_media(frames, **opts)
                         it["result"] = res
-                        out.mkdir(parents=True, exist_ok=True)
+                        try:
+                            out.mkdir(parents=True, exist_ok=True)
+                        except OSError as e:
+                            raise RuntimeError(_save_error(e, out / "x")) from e
                         base = Path(it["path"]).stem
                         dest = out / f"{base}.{res['ext']}"
                         n = 2
                         while dest.exists():
                             dest = out / f"{base} ({n}).{res['ext']}"
                             n += 1
-                        dest.write_bytes(res["data"])
+                        write_file(dest, res["data"])
                         it["status"] = "over" if res["over"] else "done"
                         over += res["over"]
                         ok += 1
@@ -5429,14 +5597,18 @@ def run_gui(start_hidden=False):
                         for _attempt in range(3):
                             try:
                                 data = SendList.data(it)
+                                stop_now = lambda: st["stop"]   # noqa: E731
                                 if kind == "sticker":
-                                    dl.add_sticker(gid, it["name"], data, it["ext"], on_wait=waiting)
+                                    dl.add_sticker(gid, it["name"], data, it["ext"], on_wait=waiting, cancel=stop_now)
                                 else:
-                                    dl.add_emoji(gid, it["name"], data, it["ext"], on_wait=waiting)
+                                    dl.add_emoji(gid, it["name"], data, it["ext"], on_wait=waiting, cancel=stop_now)
                                 err = None
                                 break
                             except DiscordError as e:
                                 err = e
+                                if st["stop"]:
+                                    stopped = True              # Stop pressed while waiting: not a failure
+                                    break
                                 if e.code == "hourly_limit":
                                     # The app's own limit per hour: waiting here would take ages for every
                                     # emote left, so stop the batch and say when Send works again.

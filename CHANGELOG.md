@@ -2,6 +2,19 @@
 
 Every release gets an entry here. The release build fails without one, and the text becomes the GitHub release notes and the app's "What's new" window.
 
+## v1.14.3 — 2026-12-01
+- **Fixed: some animated emotes were saved broken.** When part of an animation was completely see-through for a moment (a blink, or one piece of a wide emote), the GIF was damaged from that frame on, so Discord and browsers stopped playing it or rejected it. Those frames are now saved properly
+- **Downloads try again instead of failing.** When 7TV says "slow down", is busy, or the connection drops or stops in the middle of a file, the app waits a moment and tries again. Saving 100 emotes at once no longer loses some of them
+- **Saving is safer**
+  - A full disk or a crash never leaves a half-saved emote behind
+  - When another program has the file open for a moment (Discord, a browser, antivirus), the app waits and saves it
+  - Emotes named like Windows devices (CON, NUL, COM1…) are saved as `CON_` and so on. Before, Windows lost these files without telling you
+  - Very long emote set names are shortened, so the folder path stays short enough for Windows
+  - Clear messages when the disk is full, the folder is read-only, or a file is open in another program
+- **Send to Discord:** **Stop** now works right away while Discord asks the app to wait (before, it could take up to a minute and a half). Server problems show a readable message instead of computer text
+- **Converter:** files no longer stay stuck on "working…" after converting finished
+- Damaged or empty files say so clearly instead of showing a technical message
+
 ## v1.14.2 — 2026-11-30
 - **Fixed a crash in Browse 7TV.** Scrolling through many animated emotes could close the whole app. Windows only lets an app hold so many pictures, and every frame of every preview used some
   - Previews now play at most 60 frames (same speed), and emotes far off screen give their pictures back until you scroll to them again
