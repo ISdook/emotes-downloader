@@ -181,6 +181,7 @@ Changes save instantly.
 | Page | Options |
 |---|---|
 | **General** | Keep running in the tray · Start minimized · Start with Windows · Notice copied 7TV links |
+| **Appearance** | Theme (System / Light / Dark / OLED) · Accent colour (10 presets, any colour or colour code) · Reset to default |
 | **Saving** | Save location · Piece size (128 / 96 / 64 px) · Also keep the original file |
 | **Discord** | Log in with Discord · Switch account · Log out · Invite the bot · Dashboard website · Open "Send to Discord" after saving |
 | **Updates** | Check for updates on start · Install updates automatically · Check now · What's new |

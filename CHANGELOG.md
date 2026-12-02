@@ -2,6 +2,15 @@
 
 Every release gets an entry here. The release build fails without one, and the text becomes the GitHub release notes and the app's "What's new" window.
 
+## v1.15.0 — 2026-12-03
+- **New: Appearance settings.** Open **Settings → Appearance** to change how the app looks. Everything changes right away, with no restart
+  - **Theme:** System, Light, Dark or OLED. **System** follows your Windows light or dark setting, also when Windows switches. **OLED** uses pure black, which looks great on OLED screens and saves battery on laptops with one
+  - **Accent colour:** pick one of 10 colours, choose any colour with **Pick…**, or type a colour code like `#FF4D8D`. **Reset** brings back the original violet
+  - Text on accent buttons switches between white and black by itself, so it's always readable, even on yellow or very dark colours
+- Your theme and colour are saved and come back the next time you open the app, with no flash of the wrong colours
+- On Windows 11 the title bar matches the theme too
+- Text boxes show a coloured outline while you type in them, and the Files list shows which row has the keyboard
+
 ## v1.14.3 — 2026-12-01
 - **Fixed: some animated emotes were saved broken.** When part of an animation was completely see-through for a moment (a blink, or one piece of a wide emote), the GIF was damaged from that frame on, so Discord and browsers stopped playing it or rejected it. Those frames are now saved properly
 - **Downloads try again instead of failing.** When 7TV says "slow down", is busy, or the connection drops or stops in the middle of a file, the app waits a moment and tries again. Saving 100 emotes at once no longer loses some of them

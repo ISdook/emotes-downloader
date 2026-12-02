@@ -26,6 +26,7 @@ Everything is in one file, **`emotes_downloader.py`** (~6,700 lines). The sectio
 | `# Auto-updater` | `check_for_update`, `apply_update`, portable swap (`finish_portable_update`, `portable_handoff`, `cleanup_after_update`), changelog |
 | `# Error log` | `log_error`, `scrub`, `install_error_hooks` (sys/threading excepthook + faulthandler `session-<pid>.txt`), `close_error_log`, crash detection on next start |
 | `# Settings` | `DEFAULTS`, `load_config`/`save_config`, save-location presets |
+| `# Theme` | `PALETTES` (light / dark / oled), `accent_tokens` (accent, hover, pressed, subtle, border, text, focus, `on_accent` auto contrast), `Tok`, `C` and `V`, `build_theme_tokens` |
 | `# Icons` | `draw_icon`: every icon is drawn with Pillow (no icon files) |
 | `# GUI` → `run_gui()` | helpers (`scoped_global_binds`, `clipboard_seq`, `showing`), `FastList` (canvas-based Files list), `SendList` (emotes in the Send to Discord panel) and `class App`. App sections are marked `# ================= name =================` |
 | `# Command line` | `run_cli`, and `__main__` (handles `--finish-update`, `--update`, `--tray`) |
@@ -57,6 +58,15 @@ Dependencies: Python 3.12, Pillow, customtkinter, pystray, tkinterdnd2. PyInstal
 6. Wait for the "Release" workflow to finish, and check that all four files are on the release.
 
 The owner (ISdook) has given standing permission to publish releases without asking first.
+
+## Theme (v1.15)
+
+- **Never hardcode a colour.** CTk widgets take `C["name"]`: a `Tok` that CTk treats as a (light, dark) pair but that always answers with the current theme, so a theme or accent change is only a redraw. Plain Tk widgets, canvas items and Pillow get `V["name"]` (the current `#RRGGBB`) and must repaint in an `on_theme(widget, fn)` hook (removed when the widget is destroyed). Icons: pass a token to `self.ico(name, C[...], size)` and they follow by themselves.
+- Text/icons on an accent fill use `C["on_accent"]`; accent used as text or an icon on a card uses `C["accent_text"]`; outlines for keyboard focus use `C["focus"]`. Never `"white"` on an accent.
+- `apply_theme()` runs in `run_gui()` before the first window exists (no flash). Switching calls CTk's `AppearanceModeTracker.update_callbacks` (wrapped: one `update_idletasks` for the whole redraw, then icons, then `on_theme` hooks). Dark and OLED are both CTk's "dark" index; `THEME["dark_variant"]` picks the palette.
+- On a theme switch, `_windows_set_titlebar_color` is replaced by a DWM call (no hide/show of every window). At window creation CustomTkinter's own code still runs, then the Windows 11 caption colour is set.
+- `ctk.ThemeManager.theme` defaults point at tokens, so widgets without explicit colours follow the theme too.
+- `tests/theme_test.py` switches every mode and extreme accents live, scans every widget and canvas item for colours left from the old theme, checks contrast, saving and a flash-free restart.
 
 ## Things that broke before (don't repeat them)
 
