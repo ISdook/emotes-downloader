@@ -43,7 +43,7 @@ except ImportError:  # pragma: no cover
     print("Pillow is missing. Install it with:  python -m pip install pillow")
     sys.exit(1)
 
-__version__ = "1.14.3"
+__version__ = "1.15.0"
 UA = f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) emotes-downloader/{__version__}"
 GITHUB_REPO = "ISdook/emotes-downloader"
 PORTABLE_ASSET = "Emotes-Downloader-Portable.exe"
@@ -1959,7 +1959,8 @@ def apply_update(info, progress=None):
 
 DEFAULTS = dict(auto_grid=True, cols=2, rows=1, fit="auto", tile=128, keep_original=False,
                 check_updates=True, auto_install=True, close_to_tray=True, watch_clipboard=True,
-                save_preset="app", out_dir="", cfg_version=3, start_minimized=False)
+                save_preset="app", out_dir="", cfg_version=3, start_minimized=False,
+                theme_mode="dark", accent_color="#7C5CFF")
 
 SAVE_PRESETS = {"app": "App folder", "downloads": "Downloads", "pictures": "Pictures",
                 "desktop": "Desktop", "custom": "Custom folder…"}
@@ -2013,6 +2014,9 @@ def _clean_config(cfg):
     cfg["rows"] = max(1, min(MAX_GRID, cfg["rows"]))
     if cfg["fit"] not in ("auto", "stretch", "contain", "cover"):
         cfg["fit"] = "auto"
+    if cfg["theme_mode"] not in ("system", "light", "dark", "oled"):
+        cfg["theme_mode"] = "dark"
+    cfg["accent_color"] = normalize_hex(cfg["accent_color"]) or "#7C5CFF"
     if cfg["save_preset"] not in SAVE_PRESETS:
         cfg["save_preset"] = "app"
     if cfg.get("target") not in (None, "emoji", "sticker"):
@@ -2143,6 +2147,12 @@ def draw_icon(name, color="#ffffff", size=16):
         d.line((S * .5, S * .1, S * .5, S * .62), fill=c, width=w)
         d.line((S * .27, S * .42, S * .5, S * .65, S * .73, S * .42), fill=c, width=w, joint="curve")
         d.line((S * .16, S * .86, S * .84, S * .86), fill=c, width=w)
+    elif name == "palette":
+        d.ellipse((S * .1, S * .1, S * .9, S * .9), outline=c, width=w)
+        for cx, cy in ((.36, .34), (.62, .3), (.72, .54)):
+            r = S * .075
+            d.ellipse((S * cx - r, S * cy - r, S * cx + r, S * cy + r), fill=c)
+        d.ellipse((S * .3, S * .56, S * .48, S * .74), fill=c)
     elif name == "check":
         d.line((S * .16, S * .52, S * .4, S * .76, S * .86, S * .26), fill=c, width=int(w * 1.15), joint="curve")
     elif name == "close":
@@ -2182,13 +2192,209 @@ def draw_icon(name, color="#ffffff", size=16):
 # GUI
 # --------------------------------------------------------------------------
 
-C = dict(
-    bg="#0d0f14", card="#151821", card_hi="#1c2030", border="#252a38", field="#0f1218",
-    text="#eceef4", muted="#8b91a5", faint="#5c6275",
-    accent="#7c5cff", accent_hover="#6847f5", blue="#3d8bff", blue_hover="#2f78e8",
-    good="#34c77b", bad="#ff5d6e", warn="#f5b14c", discord="#313338",
-    blurple="#5865F2", blurple_hover="#4752C4",
-)
+# --------------------------------------------------------------------------
+# Theme: System / Light / Dark / OLED, plus a custom accent colour
+# --------------------------------------------------------------------------
+# Every colour the UI uses is a named token. C["card"] is a live Tok: CustomTkinter asks it for
+# (light, dark) each time a widget redraws, so switching theme or accent only has to redraw widgets,
+# never rebuild them. Plain Tk widgets, canvases and Pillow icons use V["card"] (the current colour as
+# text) and repaint through on_theme() hooks.
+
+THEME_MODES = ("system", "light", "dark", "oled")
+THEME_LABELS = {"system": "System", "light": "Light", "dark": "Dark", "oled": "OLED"}
+DEFAULT_ACCENT = "#7C5CFF"
+ACCENT_PRESETS = (("Violet", "#7C5CFF"), ("Blue", "#3D8BFF"), ("Cyan", "#06B6D4"), ("Teal", "#14B8A6"),
+                  ("Green", "#22C55E"), ("Yellow", "#FACC15"), ("Orange", "#F97316"), ("Red", "#EF4444"),
+                  ("Pink", "#EC4899"), ("Slate", "#64748B"))
+
+PALETTES = {
+    "light": dict(bg="#F5F6F8", card="#FFFFFF", card_hi="#EEF0F4", border="#DDE0E7", border_hi="#C9CDD6",
+                  field="#F2F3F6", text="#15171C", muted="#5A6070", faint="#8A90A0", disabled="#B4B9C4",
+                  blue="#2F6FE0", blue_hover="#245BC0", good="#1A8F55", bad="#D33447", warn="#B26B00",
+                  discord="#F2F3F5", outline="#C3C7D0", blurple="#5865F2", blurple_hover="#4752C4",
+                  scroll="#D3D6DD", scroll_hover="#B9BDC7", shadow="#E4E6EB", knob="#FFFFFF",
+                  switch_off="#C5C9D2"),
+    "dark": dict(bg="#121214", card="#1B1C20", card_hi="#25272D", border="#2E3038", border_hi="#3A3D47",
+                 field="#0F1012", text="#ECEDF1", muted="#9095A3", faint="#62677A", disabled="#4A4E5A",
+                 blue="#3D8BFF", blue_hover="#2F78E8", good="#34C77B", bad="#FF5D6E", warn="#F5B14C",
+                 discord="#313338", outline="#4A4D57", blurple="#5865F2", blurple_hover="#4752C4",
+                 scroll="#2E3038", scroll_hover="#3D404A", shadow="#0A0A0B", knob="#FFFFFF",
+                 switch_off="#33363F"),
+    "oled": dict(bg="#000000", card="#0E0E10", card_hi="#18181B", border="#1F1F24", border_hi="#2C2C33",
+                 field="#000000", text="#EEEEF2", muted="#8E93A2", faint="#5C6072", disabled="#3E414B",
+                 blue="#3D8BFF", blue_hover="#2F78E8", good="#34C77B", bad="#FF5D6E", warn="#F5B14C",
+                 discord="#000000", outline="#3A3A42", blurple="#5865F2", blurple_hover="#4752C4",
+                 scroll="#1F1F24", scroll_hover="#2E2E35", shadow="#000000", knob="#F2F2F4",
+                 switch_off="#2A2A31"),
+}
+ACCENT_TOKENS = ("accent", "accent_hover", "accent_active", "accent_subtle", "accent_border", "accent_text",
+                 "focus", "on_accent", "on_accent_disabled", "bad_subtle")
+TOKEN_NAMES = tuple(PALETTES["dark"]) + ACCENT_TOKENS
+
+
+def normalize_hex(s):
+    """'#abc', 'abc', '#AABBCC' -> '#AABBCC'. None if it isn't a colour."""
+    s = str(s or "").strip().lstrip("#")
+    if len(s) == 3 and all(ch in "0123456789abcdefABCDEF" for ch in s):
+        s = "".join(ch * 2 for ch in s)
+    if len(s) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in s):
+        return None
+    return "#" + s.upper()
+
+
+def _rgb(h):
+    h = h.lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _hex(rgb):
+    return "#%02X%02X%02X" % tuple(max(0, min(255, int(round(v)))) for v in rgb)
+
+
+def mix(a, b, t):
+    """Colour a moved t (0..1) of the way towards b."""
+    ra, rb = _rgb(a), _rgb(b)
+    return _hex([x + (y - x) * t for x, y in zip(ra, rb)])
+
+
+def luminance(h):
+    def ch(v):
+        v /= 255
+        return v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+    r, g, b = _rgb(h)
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+
+def contrast(a, b):
+    la, lb = luminance(a), luminance(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+def readable_on(*backgrounds):
+    """White or near-black text, whichever stays most readable on every one of these colours."""
+    best = None
+    for fg in ("#FFFFFF", "#111111"):
+        score = min(contrast(fg, bg) for bg in backgrounds)
+        if best is None or score > best[0]:
+            best = (score, fg)
+    return best[1]
+
+
+def _towards(color, target, against, need, steps=20):
+    """Moves color towards target until it has `need` contrast with every colour in `against`."""
+    for i in range(steps + 1):
+        c = mix(color, target, i / steps)
+        if all(contrast(c, x) >= need for x in against):
+            return c
+    return target
+
+
+def accent_tokens(accent, pal):
+    """Accent colours for one palette: button fill, hover, pressed, tinted background, border, text,
+    focus ring and the text colour that goes on top of the accent (auto contrast)."""
+    a = normalize_hex(accent) or DEFAULT_ACCENT
+    dark_ui = luminance(pal["bg"]) < 0.2
+    # A fill that's almost the same as the cards (e.g. #1A1A2E in Dark/OLED, or white in Light) would make
+    # accent buttons invisible: lift it just enough to stand out, otherwise keep the exact colour.
+    fill = a
+    if contrast(a, pal["card"]) < 1.3:
+        fill = _towards(a, "#FFFFFF" if dark_ui else "#000000", (pal["card"], pal["bg"]), 1.3, steps=60)
+    def states(c):
+        if luminance(c) < 0.05:     # very dark: hover/pressed get lighter instead of darker
+            return mix(c, "#FFFFFF", 0.14), mix(c, "#FFFFFF", 0.24)
+        return mix(c, "#000000", 0.12), mix(c, "#000000", 0.22)
+    hover, active = states(fill)
+    # Mid colours (pure red, grey) give neither white nor black text 4.5:1. Nudge the fill (darker under
+    # white text, lighter under black) until the button text is readable in every state.
+    for _ in range(12):
+        on = readable_on(fill, hover, active)
+        if min(contrast(on, c) for c in (fill, hover, active)) >= 4.5:
+            break
+        fill = mix(fill, "#000000" if on == "#FFFFFF" else "#FFFFFF", 0.06)
+        hover, active = states(fill)
+    text_target = pal["text"]
+    on = readable_on(fill, hover, active)
+    return dict(
+        accent=fill, accent_hover=hover, accent_active=active,
+        accent_subtle=mix(pal["card"], fill, 0.16 if dark_ui else 0.12),
+        accent_border=mix(pal["card"], fill, 0.45),
+        accent_text=_towards(fill, text_target, (pal["card"], pal["bg"], pal["field"]), 4.5),
+        focus=_towards(fill, text_target, (pal["card"], pal["bg"], pal["field"]), 3.0),
+        on_accent=on, on_accent_disabled=mix(on, fill, 0.45),
+        bad_subtle=mix(pal["card"], pal["bad"], 0.16),
+    )
+
+
+THEME = {"mode": "dark", "accent": DEFAULT_ACCENT, "dark_variant": "dark", "index": 1, "gen": 0,
+         "tokens": {}}
+
+
+def build_theme_tokens(mode, accent):
+    """Fills THEME with the tokens for a mode and accent. Doesn't touch any window."""
+    mode = mode if mode in THEME_MODES else "dark"
+    accent = normalize_hex(accent) or DEFAULT_ACCENT
+    toks = {}
+    for name, pal in PALETTES.items():
+        t = dict(pal)
+        t.update(accent_tokens(accent, pal))
+        toks[name] = t
+    THEME.update(mode=mode, accent=accent, dark_variant="oled" if mode == "oled" else "dark", tokens=toks)
+    THEME["gen"] += 1
+    return THEME
+
+
+def theme_palette_name():
+    """Which palette is on screen right now: 'light', 'dark' or 'oled'."""
+    return "light" if THEME["index"] == 0 else THEME["dark_variant"]
+
+
+class Tok(tuple):
+    """A colour token that CustomTkinter treats as a (light, dark) pair, but that always answers with the
+    current theme's colours. Its dark side is the Dark or the OLED colour, and the accent ones follow the
+    chosen accent, so a theme change is just a redraw."""
+    __slots__ = ()
+
+    def __new__(cls, name):
+        return tuple.__new__(cls, (name, name))
+
+    @property
+    def name(self):
+        return tuple.__getitem__(self, 0)
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return tuple(self[j] for j in range(2)[i])
+        toks = THEME["tokens"]
+        return toks["light" if i in (0, -2) else THEME["dark_variant"]][tuple.__getitem__(self, 0)]
+
+    def __iter__(self):
+        yield self[0]
+        yield self[1]
+
+    def __str__(self):
+        return V[self.name]
+
+    def __repr__(self):
+        return f"Tok({self.name!r})"
+
+
+class _Resolved:
+    """V["card"]: the colour on screen right now, as '#RRGGBB' (for plain Tk widgets, canvases, Pillow)."""
+
+    def __getitem__(self, name):
+        return THEME["tokens"][theme_palette_name()][name]
+
+    def get(self, name, default=None):
+        try:
+            return self[name]
+        except KeyError:
+            return default
+
+
+V = _Resolved()
+C = {k: Tok(k) for k in TOKEN_NAMES}
+build_theme_tokens("dark", DEFAULT_ACCENT)
+
 FITS = {"Fill": "auto", "Stretch": "stretch", "Bars": "contain", "Crop": "cover"}
 FIT_HELP = {"auto": "Each piece is filled edge to edge, like a normal emote.",
             "stretch": "Always stretched to fill every piece.",
@@ -2237,7 +2443,227 @@ def run_gui(start_hidden=False):
         except Exception:
             pass
 
-    ctk.set_appearance_mode("dark")
+    # ---- theme engine (see the "Theme" section): applied before any window exists, so there's no flash
+    AMT = ctk.AppearanceModeTracker
+    THEME_HOOKS = []            # [widget, fn]: plain Tk parts that repaint themselves on a theme change
+    ICON_IMAGES = []            # [CTkImage, icon name, Tok, size, (light, dark) it was drawn with]
+    _switching = [False]
+
+    def on_theme(widget, fn):
+        """Runs fn() after every theme / accent change while `widget` exists."""
+        entry = [widget, fn]
+        THEME_HOOKS.append(entry)
+
+        def gone(e, entry=entry):
+            if e.widget is widget:
+                try:
+                    THEME_HOOKS.remove(entry)
+                except ValueError:
+                    pass
+        try:
+            widget.bind("<Destroy>", gone, add="+")
+        except Exception:
+            pass
+        return fn
+
+    def _alive_cb(cb):
+        w = getattr(cb, "__self__", None)
+        try:
+            return w is None or bool(w.winfo_exists())
+        except Exception:
+            return False
+
+    def refresh_icons():
+        for rec in ICON_IMAGES:
+            img, name, tok, size, last = rec
+            # CustomTkinter never forgets the widgets that showed an image: drop the destroyed ones, or
+            # repainting the icon would call into closed windows (and keep them in memory).
+            cbs = getattr(img, "_configure_callback_list", None)
+            if isinstance(cbs, list):
+                cbs[:] = [cb for cb in cbs if _alive_cb(cb)]
+            cur = (tok[0], tok[1])
+            if cur != last:
+                light = draw_icon(name, cur[0], size)
+                img.configure(light_image=light,
+                              dark_image=light if cur[1] == cur[0] else draw_icon(name, cur[1], size))
+                rec[4] = cur
+
+    def run_theme_hooks():
+        for entry in list(THEME_HOOKS):
+            w, fn = entry
+            try:
+                if not w.winfo_exists():
+                    THEME_HOOKS.remove(entry)
+                    continue
+                fn()
+            except Exception as e:  # noqa
+                log_error("Couldn't repaint part of the window for the new theme", e)
+
+    _orig_update_callbacks = AMT.update_callbacks.__func__
+
+    def _update_callbacks(cls):
+        """CustomTkinter redraws every widget here (also when Windows switches light/dark in System mode).
+        Each widget's redraw used to call update_idletasks(); doing that once at the end is much faster."""
+        THEME["index"] = cls.appearance_mode
+        THEME["gen"] += 1
+        _switching[0] = True
+        real_uit = tk.Misc.update_idletasks
+        tk.Misc.update_idletasks = lambda self: None
+        try:
+            _orig_update_callbacks(cls)
+        finally:
+            tk.Misc.update_idletasks = real_uit
+            _switching[0] = False
+        try:
+            refresh_icons()
+        except Exception as e:  # noqa
+            log_error("Couldn't redraw the icons for the new theme", e)
+        run_theme_hooks()
+    AMT.update_callbacks = classmethod(_update_callbacks)
+
+    def _dwm_frame(win, dark, repaint):
+        """Windows title bar: light/dark, and on Windows 11 the exact background colour (pure black in OLED)."""
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+            dwm = ctypes.windll.dwmapi
+            if repaint:
+                val = ctypes.c_int(1 if dark else 0)
+                if dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), 4) != 0:
+                    dwm.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(val), 4)
+            r, g, b = _rgb(V["bg"])
+            col = ctypes.c_uint(r | (g << 8) | (b << 16))
+            dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(col), 4)      # DWMWA_CAPTION_COLOR (Windows 11)
+            if repaint:   # NOSIZE | NOMOVE | NOZORDER | NOACTIVATE | FRAMECHANGED: repaint the title bar now
+                ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x37)
+        except Exception:
+            pass
+
+    def _patch_titlebar(cls):
+        orig = cls._windows_set_titlebar_color
+
+        def set_titlebar(self, color_mode, _orig=orig):
+            if getattr(self, "_deactivate_windows_window_header_manipulation", False):
+                return _orig(self, color_mode)
+            if _switching[0]:
+                # CustomTkinter hides and shows every window to repaint its title bar, which flashes
+                # (and re-showed hidden ones). On a theme switch, ask Windows to repaint the frame instead.
+                _dwm_frame(self, str(color_mode).lower() == "dark", True)
+                return
+            _orig(self, color_mode)
+            try:
+                self.after(30, lambda: self.winfo_exists() and _dwm_frame(self, False, False))
+            except Exception:
+                pass
+        cls._windows_set_titlebar_color = set_titlebar
+    for _cls in (ctk.CTk, ctk.CTkToplevel):
+        _patch_titlebar(_cls)
+
+    def apply_theme(mode=None, accent=None, initial=False):
+        """Switches theme mode and/or accent everywhere, live. initial=True: before the first window."""
+        build_theme_tokens(THEME["mode"] if mode is None else mode,
+                           THEME["accent"] if accent is None else accent)
+        if THEME["mode"] == "system":
+            AMT.appearance_mode_set_by = "system"
+            idx = AMT.detect_appearance_mode()
+        else:
+            AMT.appearance_mode_set_by = "user"
+            idx = 0 if THEME["mode"] == "light" else 1
+        AMT.appearance_mode = idx
+        THEME["index"] = idx
+        if not initial:
+            AMT.update_callbacks()
+
+    _boot_cfg = load_config()
+    apply_theme(_boot_cfg.get("theme_mode"), _boot_cfg.get("accent_color"), initial=True)
+    del _boot_cfg
+
+    # CustomTkinter's own default colours (for anything not given a colour) come from the tokens too.
+    _tm_map = {
+        "CTk": dict(fg_color="bg"), "CTkToplevel": dict(fg_color="bg"),
+        "CTkFrame": dict(fg_color="card", top_fg_color="card_hi", border_color="border"),
+        "CTkButton": dict(fg_color="accent", hover_color="accent_hover", border_color="border",
+                          text_color="on_accent"),
+        "CTkLabel": dict(text_color="text"),
+        "CTkEntry": dict(fg_color="field", border_color="border", text_color="text",
+                         placeholder_text_color="faint"),
+        "CTkCheckBox": dict(fg_color="accent", hover_color="accent_hover", border_color="faint",
+                            checkmark_color="on_accent", text_color="text"),
+        "CTkSwitch": dict(fg_color="switch_off", progress_color="accent", button_color="knob",
+                          button_hover_color="knob", text_color="text"),
+        "CTkRadioButton": dict(fg_color="accent", hover_color="accent_hover", border_color="faint",
+                               text_color="text"),
+        "CTkProgressBar": dict(fg_color="switch_off", progress_color="accent", border_color="border"),
+        "CTkSlider": dict(fg_color="switch_off", progress_color="accent", button_color="accent",
+                          button_hover_color="accent_hover"),
+        "CTkOptionMenu": dict(fg_color="field", button_color="card_hi", button_hover_color="border",
+                              text_color="text"),
+        "CTkComboBox": dict(fg_color="field", border_color="border", button_color="card_hi",
+                            button_hover_color="border", text_color="text"),
+        "CTkScrollbar": dict(button_color="scroll", button_hover_color="scroll_hover"),
+        "CTkSegmentedButton": dict(fg_color="field", selected_color="accent", selected_hover_color="accent_hover",
+                                   unselected_color="field", unselected_hover_color="card_hi", text_color="text"),
+        "CTkTextbox": dict(fg_color="field", border_color="border", text_color="text",
+                           scrollbar_button_color="scroll", scrollbar_button_hover_color="scroll_hover"),
+        "CTkScrollableFrame": dict(label_fg_color="card_hi"),
+        "DropdownMenu": dict(fg_color="card_hi", hover_color="border", text_color="text"),
+    }
+    for _w, _attrs in _tm_map.items():
+        _d = ctk.ThemeManager.theme.get(_w)
+        if isinstance(_d, dict):
+            for _k, _tok in _attrs.items():
+                if _k in _d:
+                    _d[_k] = C[_tok]
+
+    # Segmented buttons have one text colour; the selected (accent) segment needs the auto-contrast one.
+    _SB = ctk.CTkSegmentedButton
+    _sb_sel, _sb_unsel = _SB._select_button_by_value, _SB._unselect_button_by_value
+
+    def _sb_select(self, value):
+        _sb_sel(self, value)
+        b = self._buttons_dict.get(value)
+        if b is not None and isinstance(self._sb_selected_color, Tok) and self._sb_selected_color.name == "accent":
+            b.configure(text_color=C["on_accent"])
+
+    def _sb_unselect(self, value):
+        _sb_unsel(self, value)
+        b = self._buttons_dict.get(value)
+        if b is not None:
+            b.configure(text_color=self._sb_text_color)
+    _SB._select_button_by_value, _SB._unselect_button_by_value = _sb_select, _sb_unselect
+
+    # Text boxes: a focus ring in the accent colour (made readable for the current theme).
+    _entry_init = ctk.CTkEntry.__init__
+
+    def _entry_with_focus(self, *a, **k):
+        _entry_init(self, *a, **k)
+
+        def fin(_e):
+            try:
+                if getattr(self, "_ed_border", None) is None:
+                    self._ed_border = (self.cget("border_color"), self.cget("border_width"))
+                    self.configure(border_color=C["focus"], border_width=max(2, int(self._ed_border[1] or 0)))
+            except Exception:
+                pass
+
+        def fout(_e):
+            b = getattr(self, "_ed_border", None)
+            self._ed_border = None
+            if b is not None:
+                try:
+                    self.configure(border_color=b[0], border_width=b[1])
+                except Exception:
+                    pass
+        try:
+            self._entry.bind("<FocusIn>", fin, add="+")
+            self._entry.bind("<FocusOut>", fout, add="+")
+        except Exception:
+            pass
+    if not getattr(ctk.CTkEntry, "_ed_focus", False):
+        ctk.CTkEntry.__init__ = _entry_with_focus
+        ctk.CTkEntry._ed_focus = True
     FAMILY = "Segoe UI" if sys.platform.startswith("win") else "DejaVu Sans"
     MONO = "Consolas" if sys.platform.startswith("win") else "DejaVu Sans Mono"
 
@@ -2358,18 +2784,22 @@ def run_gui(start_hidden=False):
             self.frame = ctk.CTkFrame(parent, fg_color="transparent")
             self.frame.grid_rowconfigure(0, weight=1)
             self.frame.grid_columnconfigure(0, weight=1)
-            self.cv = cv = tk.Canvas(self.frame, bg=C["field"], highlightthickness=0, bd=0, takefocus=1)
+            self.cv = cv = tk.Canvas(self.frame, bg=V["field"], highlightthickness=0, bd=0, takefocus=1)
             cv.grid(row=0, column=0, sticky="nsew")
-            self.sb = ctk.CTkScrollbar(self.frame, command=self._yview, button_color=C["card_hi"],
-                                       button_hover_color=C["border"], width=12)
+            self.sb = ctk.CTkScrollbar(self.frame, command=self._yview, button_color=C["scroll"],
+                                       button_hover_color=C["scroll_hover"], width=12)
             self.sb.grid(row=0, column=1, sticky="ns", padx=(2, 0))
             cv.configure(yscrollcommand=self._on_scroll)
-            self.tick = ImageTk.PhotoImage(draw_icon("check", "#ffffff", px(12)))
+            self.tick = ImageTk.PhotoImage(draw_icon("check", V["on_accent"], px(12)))
+            on_theme(cv, self._retheme)
             cv.bind("<Configure>", lambda _e: self.redraw())
             cv.bind("<Button-1>", self._click)
             cv.bind("<Shift-Button-1>", lambda e: self._click(e, shift=True))
             cv.bind("<Motion>", self._motion)
             cv.bind("<Leave>", lambda _e: self._set_hover(None))
+            self._focused = False
+            cv.bind("<FocusIn>", lambda _e: self._focus(True))
+            cv.bind("<FocusOut>", lambda _e: self._focus(False))
             cv.bind("<MouseWheel>", lambda e: self._wheel(-1 if e.delta > 0 else 1, abs(e.delta)))
             cv.bind("<Button-4>", lambda _e: self._wheel(-1, 120))
             cv.bind("<Button-5>", lambda _e: self._wheel(1, 120))
@@ -2382,6 +2812,11 @@ def run_gui(start_hidden=False):
 
         def grid(self, **kw):
             self.frame.grid(**kw)
+
+        def _retheme(self):
+            self.cv.configure(bg=V["field"])
+            self.tick = ImageTk.PhotoImage(draw_icon("check", V["on_accent"], self.px(12)))
+            self.redraw()
 
         # --- data
         def set(self, names, keep_checked=False):
@@ -2468,16 +2903,19 @@ def run_gui(start_hidden=False):
             tags = ("row", f"r{i}")
             if i == self.sel or i == self.hover:
                 self._rrect(px(2), y + px(1), w - px(2), y + RH - px(1), px(8), tags=tags,
-                            fill=C["card_hi"] if i == self.sel else C["card"], outline="")
+                            fill=V["accent_subtle"] if i == self.sel else V["card_hi"], outline="")
             bx, by, bs = px(10), y + (RH - px(18)) // 2, px(18)
             if i in self.checked:
-                self._rrect(bx, by, bx + bs, by + bs, px(5), fill=C["accent"], outline="", tags=tags)
+                self._rrect(bx, by, bx + bs, by + bs, px(5), fill=V["accent"], outline="", tags=tags)
                 cv.create_image(bx + bs // 2, by + bs // 2, image=self.tick, tags=tags)
             else:
-                self._rrect(bx, by, bx + bs, by + bs, px(5), fill="", outline=C["faint"], width=max(1, px(2)), tags=tags)
+                self._rrect(bx, by, bx + bs, by + bs, px(5), fill="", outline=V["faint"], width=max(1, px(2)), tags=tags)
             tx = bx + bs + px(10)
             cv.create_text(tx, y + RH // 2, anchor="w", text=self._fit(self.names[i], w - tx - px(8)),
-                           fill=C["text"], font=self.font, tags=tags)
+                           fill=V["text"], font=self.font, tags=tags)
+            if i == self.sel and self._focused:        # keyboard focus: a ring around the selected row
+                self._rrect(px(2), y + px(1), w - px(2), y + RH - px(1), px(8), tags=tags, fill="",
+                            outline=V["focus"], width=max(1, px(2)))
 
         # --- scrolling
         def _yview(self, *a):
@@ -2514,6 +2952,12 @@ def run_gui(start_hidden=False):
                 for j in (old, i):
                     if j is not None:
                         self._redraw_row(j)
+
+        def _focus(self, on):
+            if on != self._focused:
+                self._focused = on
+                if self.sel is not None:
+                    self._redraw_row(self.sel)
 
         def _motion(self, e):
             self._set_hover(self._index(e))
@@ -2572,10 +3016,11 @@ def run_gui(start_hidden=False):
             self.frame = ctk.CTkFrame(parent, fg_color=C["field"], corner_radius=12)
             self.frame.grid_rowconfigure(0, weight=1)
             self.frame.grid_columnconfigure(0, weight=1)
-            self.cv = cv = tk.Canvas(self.frame, bg=C["field"], highlightthickness=0, bd=0)
+            self.cv = cv = tk.Canvas(self.frame, bg=V["field"], highlightthickness=0, bd=0)
             cv.grid(row=0, column=0, sticky="nsew", padx=(6, 0), pady=6)
-            self.sb = ctk.CTkScrollbar(self.frame, command=self._yview, button_color=C["card_hi"],
-                                       button_hover_color=C["border"], width=12)
+            on_theme(cv, lambda: (cv.configure(bg=V["field"]), self.redraw()))
+            self.sb = ctk.CTkScrollbar(self.frame, command=self._yview, button_color=C["scroll"],
+                                       button_hover_color=C["scroll_hover"], width=12)
             self.sb.grid(row=0, column=1, sticky="ns", padx=(2, 4), pady=6)
             cv.configure(yscrollcommand=self.sb.set)
             cv.bind("<Configure>", lambda _e: self.redraw())
@@ -2643,16 +3088,16 @@ def run_gui(start_hidden=False):
             w, y = max(10, cv.winfo_width()), i * self.RH
             tags = ("row", f"r{i}")
             if i == self.hover and not self.locked:
-                cv.create_rectangle(0, y + px(2), w, y + self.RH - px(2), fill=C["card"], outline="", tags=tags)
+                cv.create_rectangle(0, y + px(2), w, y + self.RH - px(2), fill=V["card_hi"], outline="", tags=tags)
             th = self._thumb(it)
             if th:
                 cv.create_image(px(8) + self.TH // 2, y + self.RH // 2, image=th, tags=tags)
             tx = px(16) + self.TH
             st_ = it.get("status")
             right = px(34)
-            cv.create_text(tx, y + px(18), anchor="w", text=self.label(it), fill=C["text"], font=self.font,
+            cv.create_text(tx, y + px(18), anchor="w", text=self.label(it), fill=V["text"], font=self.font,
                            tags=tags + (f"name{i}",))
-            sub, col = it.get("msg"), {"ok": C["good"], "err": C["bad"], "busy": C["accent"]}.get(st_, C["faint"])
+            sub, col = it.get("msg"), {"ok": V["good"], "err": V["bad"], "busy": V["accent_text"]}.get(st_, V["muted"])
             if not sub:
                 kb = it.get("kb")
                 sub = ("animated" if it["ext"] == "gif" else "still") + (f" · {kb} KB" if kb else "") + \
@@ -2665,17 +3110,17 @@ def run_gui(start_hidden=False):
             cv.create_text(tx, y + px(37), anchor="w", text=fit, fill=col, font=self.small, tags=tags)
             cx, cy = w - px(18), y + self.RH // 2
             if st_ == "ok":
-                cv.create_text(cx, cy, text="✓", fill=C["good"], font=self.font, tags=tags)
+                cv.create_text(cx, cy, text="✓", fill=V["good"], font=self.font, tags=tags)
             elif st_ == "err":
-                cv.create_text(cx, cy, text="✗", fill=C["bad"], font=self.font, tags=tags)
+                cv.create_text(cx, cy, text="✗", fill=V["bad"], font=self.font, tags=tags)
             elif st_ == "busy":
-                cv.create_text(cx, cy, text="…", fill=C["accent"], font=self.font, tags=tags)
+                cv.create_text(cx, cy, text="…", fill=V["accent_text"], font=self.font, tags=tags)
             elif not self.locked:
                 r = px(10)
                 hot = i == self.hover
-                cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill=C["card_hi"] if hot else "", outline="",
+                cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill=V["border"] if hot else "", outline="",
                                tags=tags)
-                cv.create_text(cx, cy, text="×", fill=C["bad"] if hot else C["muted"], font=self.font, tags=tags)
+                cv.create_text(cx, cy, text="×", fill=V["bad"] if hot else V["muted"], font=self.font, tags=tags)
 
         # --- scrolling / mouse
         def _yview(self, *a):
@@ -2717,9 +3162,9 @@ def run_gui(start_hidden=False):
             self._end_edit()
             it, px = self.items[i], self.px
             var = tk.StringVar(value=it["name"])
-            ent = tk.Entry(self.cv, textvariable=var, font=self.font, bg=C["card_hi"], fg=C["text"],
-                           insertbackground=C["text"], relief="flat", highlightthickness=1,
-                           highlightbackground=C["accent"], highlightcolor=C["accent"])
+            ent = tk.Entry(self.cv, textvariable=var, font=self.font, bg=V["card_hi"], fg=V["text"],
+                           insertbackground=V["text"], relief="flat", highlightthickness=1,
+                           highlightbackground=V["focus"], highlightcolor=V["focus"])
             x = px(16) + self.TH
             win = self.cv.create_window(x, i * self.RH + px(18), anchor="w", window=ent,
                                         width=self.cv.winfo_width() - x - px(40), height=px(26))
@@ -2771,6 +3216,7 @@ def run_gui(start_hidden=False):
             self.root = root
             root._emotes_app = self  # handy for tests and debugging
             self.cfg = load_config()
+            on_theme(root, lambda: self._after_theme())
             self.q = queue.Queue()
             self.items = []
             self.rows = []
@@ -2816,13 +3262,37 @@ def run_gui(start_hidden=False):
             self.root.after(10000, self._drain_dump)
 
         # ================= layout =================
-        def ico(self, name, color="#ffffff", size=16):
-            key = (name, color, size)
+        def ico(self, name, color=None, size=16):
+            """An icon drawn in a colour. Pass a token (C["muted"], or its name) and the icon follows the
+            theme and accent by itself; a plain "#rrggbb" stays that colour. Default: the text colour that
+            goes on accent buttons."""
+            if color is None:
+                color = C["on_accent"]
+            elif isinstance(color, str) and color in C:
+                color = C[color]
             cache = self.__dict__.setdefault("_ico_cache", {})
+            if isinstance(color, Tok):
+                key = (name, color.name, size)
+                if key not in cache:
+                    pair = (color[0], color[1])
+                    light = draw_icon(name, pair[0], size)
+                    img = ctk.CTkImage(light, light if pair[1] == pair[0] else draw_icon(name, pair[1], size),
+                                       size=(size, size))
+                    ICON_IMAGES.append([img, name, color, size, pair])
+                    cache[key] = img
+                return cache[key]
+            key = (name, color, size)
             if key not in cache:
                 im = draw_icon(name, color, size)
                 cache[key] = ctk.CTkImage(im, im, size=(size, size))
             return cache[key]
+
+        def _retheme_canvas(self, cv):
+            """Preview canvases: new background and text colours, without re-making the preview."""
+            cv.configure(bg=V["discord"])
+            cv.itemconfigure("th_text", fill=V["text"])
+            cv.itemconfigure("th_muted", fill=V["muted"])
+            cv.itemconfigure("th_line", outline=V["outline"])
 
         def card(self, parent, **kw):
             return ctk.CTkFrame(parent, fg_color=C["card"], corner_radius=16, border_width=1,
@@ -2837,7 +3307,8 @@ def run_gui(start_hidden=False):
 
         def button(self, parent, text, cmd, kind="ghost", **kw):
             styles = {
-                "accent": dict(fg_color=C["accent"], hover_color=C["accent_hover"], text_color="white"),
+                "accent": dict(fg_color=C["accent"], hover_color=C["accent_hover"], text_color=C["on_accent"],
+                               text_color_disabled=C["on_accent_disabled"]),
                 "blue": dict(fg_color=C["blue"], hover_color=C["blue_hover"], text_color="white"),
                 "discord": dict(fg_color=C["blurple"], hover_color=C["blurple_hover"], text_color="white"),
                 "ghost": dict(fg_color=C["card_hi"], hover_color=C["border"], text_color=C["text"]),
@@ -2920,7 +3391,7 @@ def run_gui(start_hidden=False):
             self.banner = ctk.CTkFrame(r, fg_color=C["card_hi"], corner_radius=14, border_width=1,
                                        border_color=C["accent"])
             self.banner.grid_columnconfigure(1, weight=1)
-            self.banner_img = ctk.CTkLabel(self.banner, text="", width=40, image=self.ico("paste", C["accent"], 20))
+            self.banner_img = ctk.CTkLabel(self.banner, text="", width=40, image=self.ico("paste", C["accent_text"], 20))
             self.banner_img.grid(row=0, column=0, padx=(12, 6), pady=8)
             self.banner_lbl = self.label(self.banner, "", 13, anchor="w")
             self.banner_lbl.grid(row=0, column=1, sticky="ew")
@@ -2988,8 +3459,9 @@ def run_gui(start_hidden=False):
             cv_wrap.grid(row=1, column=0, sticky="nsew", padx=18)
             cv_wrap.grid_columnconfigure(0, weight=1)
             cv_wrap.grid_rowconfigure(0, weight=1)
-            self.canvas = tk.Canvas(cv_wrap, bg=C["discord"], highlightthickness=0, bd=0)
+            self.canvas = tk.Canvas(cv_wrap, bg=V["discord"], highlightthickness=0, bd=0)
             self.canvas.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+            on_theme(self.canvas, lambda: self._retheme_canvas(self.canvas))
             # Only redraw when the preview's size really changed, and once the resizing stops. Before, every
             # <Configure> (tab switch back, restoring the window, each step of a resize) re-made every frame
             # of the preview on the UI thread, which froze the window for up to a second.
@@ -3048,7 +3520,7 @@ def run_gui(start_hidden=False):
 
             self.save_btn = self.button(ctl, "Save", lambda: self.on_save(False), "accent",
                                         height=48, corner_radius=12, font=self.F(15, True),
-                                        image=self.ico("download", "#ffffff", 18), compound="left")
+                                        image=self.ico("download", C["on_accent"], 18), compound="left")
             self.save_btn.grid(row=9, column=0, pady=(12, 0), **pad)
             sf = ctk.CTkFrame(ctl, fg_color="transparent")
             sf.grid(row=10, column=0, pady=(8, 0), **pad)
@@ -3238,7 +3710,7 @@ def run_gui(start_hidden=False):
                 self.rows_var.set(r)
             self.auto_btn.configure(fg_color=C["accent"] if self.auto else C["card_hi"],
                                     hover_color=C["accent_hover"] if self.auto else C["border"],
-                                    text_color="white" if self.auto else C["muted"])
+                                    text_color=C["on_accent"] if self.auto else C["muted"])
             c, r = self.cols_var.get(), self.rows_var.get()
             n = c * r
             if not loaded:
@@ -3555,10 +4027,10 @@ def run_gui(start_hidden=False):
             cw, ch = max(60, cv.winfo_width()), max(60, cv.winfo_height())
             it = self.current
             if it is None or it["frames"] is None:
-                cv.create_text(cw // 2, ch // 2 - 12, text="Nothing loaded yet", fill=C["text"],
-                               font=(FAMILY, 15, "bold"))
+                cv.create_text(cw // 2, ch // 2 - 12, text="Nothing loaded yet", fill=V["text"],
+                               font=(FAMILY, 15, "bold"), tags=("th_text",))
                 cv.create_text(cw // 2, ch // 2 + 16, text="Paste a 7TV link above, or open a GIF / PNG / WebP",
-                               fill=C["muted"], font=(FAMILY, 11))
+                               fill=V["muted"], font=(FAMILY, 11), tags=("th_muted",))
                 self.info_lbl.configure(text="")
                 self._sync_grid()
                 self.update_texts()
@@ -3606,13 +4078,15 @@ def run_gui(start_hidden=False):
                 self._preview_pool().submit(job)
             x0, y0 = (cw - W) // 2, (ch - H) // 2
             for px, py in pos:
-                cv.create_rectangle(x0 + px - 1, y0 + py - 1, x0 + px + pt, y0 + py + pt, outline="#4a4d57")
+                cv.create_rectangle(x0 + px - 1, y0 + py - 1, x0 + px + pt, y0 + py + pt, outline=V["outline"],
+                                    tags=("th_line",))
             self.img_id = cv.create_image(x0, y0, anchor="nw", image=self.anim_imgs[0][0])
             if n > 1:
                 font = (MONO, 10 if pt >= 70 else 8)
                 for i, (px, py) in enumerate(pos):
                     text = f":{names[i]}:" if pt >= 70 else str(i + 1)
-                    cv.create_text(x0 + px + pt // 2, y0 + py + pt + 12, text=text, fill=C["text"], font=font)
+                    cv.create_text(x0 + px + pt // 2, y0 + py + pt + 12, text=text, fill=V["text"], font=font,
+                                   tags=("th_text",))
             fmt = "GIF" if len(frames) > 1 else "PNG"
             if s["target"] == "sticker":
                 self.info_lbl.configure(text=f"Discord sticker · 320×320 {fmt} · up to 512 KB")
@@ -3959,7 +4433,7 @@ def run_gui(start_hidden=False):
             self.button(row, "Open folder", lambda: open_folder(logs_dir()), "ghost", width=120).pack(side="left", padx=(8, 0))
             self.button(row, "Close", top.destroy, "ghost", width=90).pack(side="right")
             self.button(row, "Report a problem", self.report_problem, "accent", width=160,
-                        image=self.ico("external", "#ffffff", 13), compound="left").pack(side="right", padx=(0, 8))
+                        image=self.ico("external", C["on_accent"], 13), compound="left").pack(side="right", padx=(0, 8))
             show("Errors" if view == "Errors" else "This session")
             ERRORS_THIS_RUN.clear()                     # seen: the Log button goes back to normal
             self._mark_log_btn()
@@ -3983,7 +4457,7 @@ def run_gui(start_hidden=False):
             self.button(row, "See the log", lambda: (top.destroy(), self.show_log("Errors")), "ghost",
                         width=120).pack(side="left", padx=(8, 0))
             self.button(row, "Report a problem", lambda: (top.destroy(), self.report_problem()), "accent", width=160,
-                        image=self.ico("external", "#ffffff", 13), compound="left").pack(side="left", padx=(8, 0))
+                        image=self.ico("external", C["on_accent"], 13), compound="left").pack(side="left", padx=(8, 0))
             return top
 
         def show_changelog(self, after=None):
@@ -4037,8 +4511,24 @@ def run_gui(start_hidden=False):
                 self._apply_target()
                 self._sync_save_to()
                 self.refresh_preview()
+                self.set_theme()
             except Exception as e:  # noqa
                 log_error("Couldn't refresh the window after reset", e)
+
+        def set_theme(self, mode=None, accent=None):
+            """Changes the theme mode and/or accent colour, saves it, and repaints the whole app live."""
+            if mode is not None:
+                self.cfg["theme_mode"] = mode if mode in THEME_MODES else "dark"
+            if accent is not None:
+                self.cfg["accent_color"] = normalize_hex(accent) or DEFAULT_ACCENT
+            new = (self.cfg.get("theme_mode", "dark"), self.cfg.get("accent_color", DEFAULT_ACCENT))
+            if (THEME["mode"], THEME["accent"]) != new:
+                save_config(self.cfg)
+                apply_theme(*new)
+
+        def _after_theme(self):
+            """Plain parts of the window that don't follow the theme by themselves."""
+            self._flyout_refresh()
 
         def _build_settings(self, page):
             top = self.dialog("Settings", 820, 620)
@@ -4062,8 +4552,8 @@ def run_gui(start_hidden=False):
             self.label(tx, "Settings", 15, bold=True, anchor="w").pack(anchor="w")
             self.label(tx, f"v{__version__} · {KIND_LABEL.get(install_kind(), '')}", 11, "faint",
                        anchor="w").pack(anchor="w")
-            body = ctk.CTkScrollableFrame(top, fg_color="transparent", scrollbar_button_color=C["card_hi"],
-                                          scrollbar_button_hover_color=C["border"])
+            body = ctk.CTkScrollableFrame(top, fg_color="transparent", scrollbar_button_color=C["scroll"],
+                                          scrollbar_button_hover_color=C["scroll_hover"])
             body.grid(row=0, column=1, sticky="nsew", padx=28, pady=(22, 0))
             body.grid_columnconfigure(0, weight=1)
             foot = ctk.CTkFrame(top, fg_color="transparent")
@@ -4138,8 +4628,8 @@ def run_gui(start_hidden=False):
                             self.cfg[key] = bool(var.get())
                             save()
                     return ctk.CTkSwitch(g, text="", variable=var, onvalue=True, offvalue=False, width=46,
-                                         command=changed, progress_color=C["accent"], button_color="#ffffff",
-                                         button_hover_color="#ffffff", fg_color=C["card_hi"])
+                                         command=changed, progress_color=C["accent"], button_color=C["knob"],
+                                         button_hover_color=C["knob"], fg_color=C["switch_off"])
                 return make
 
             def rebuild(name):
@@ -4172,6 +4662,135 @@ def run_gui(start_hidden=False):
                 g, row = group(row, "7TV")
                 line(g, "Notice copied 7TV links", "When you copy an emote link on 7tv.app, offer to save it.",
                      switch("watch_clipboard"))
+
+            def page_appearance():
+                head("Appearance", "Theme and accent colour. Changes show right away.")
+                g, row = group(2, "Theme")
+
+                def mode_ctl(gg):
+                    names = [THEME_LABELS[m] for m in THEME_MODES]
+                    sg = self.segmented(gg, names, lambda v: self.set_theme(
+                        mode={THEME_LABELS[m]: m for m in THEME_MODES}[v]))
+                    sg.configure(height=32, font=self.F(12))
+                    sg.set(THEME_LABELS.get(self.cfg.get("theme_mode", "dark"), "Dark"))
+                    mode_seg["w"] = sg
+                    return sg
+                mode_seg = {}
+                line(g, "Theme", "System follows your Windows light or dark setting. OLED uses pure black, "
+                     "great for OLED screens.", mode_ctl, wrap=230)
+
+                g, row = group(row, "Accent colour")
+                sw = ctk.CTkFrame(g, fg_color="transparent")
+                sw.grid(row=0, column=0, columnspan=2, sticky="ew", padx=16, pady=(14, 6))
+                g._rows = 1
+                swatches = {}
+                hex_var = tk.StringVar(value=self.cfg.get("accent_color", DEFAULT_ACCENT))
+                err = {"lbl": None}
+
+                def pick(hx):
+                    hx = normalize_hex(hx)
+                    if hx:
+                        self.set_theme(accent=hx)
+                        sync()
+
+                def sync():
+                    cur = self.cfg.get("accent_color", DEFAULT_ACCENT)
+                    for hx, b in swatches.items():
+                        try:
+                            b.configure(text="✓" if hx == cur else "", text_color=readable_on(hx),
+                                        border_width=2 if hx == cur else 0)
+                        except Exception:
+                            pass
+                    hex_var.set(cur)
+                    try:
+                        chip.configure(fg_color=cur, hover_color=cur)
+                    except Exception:
+                        pass
+                    if err["lbl"] is not None:
+                        err["lbl"].configure(text="")
+                for i, (nm, hx) in enumerate(ACCENT_PRESETS):
+                    b = ctk.CTkButton(sw, text="", width=30, height=30, corner_radius=15, fg_color=hx, hover_color=hx,
+                                      border_color=C["text"], border_width=0, font=self.F(13, True),
+                                      command=lambda hx=hx: pick(hx))
+                    b._ed_static = True          # shows its own colour, never the theme's
+                    b.grid(row=0, column=i, padx=(0, 8))
+                    swatches[hx] = b
+
+                def custom(gg):
+                    f = ctk.CTkFrame(gg, fg_color="transparent")
+
+                    def chooser():
+                        from tkinter import colorchooser
+                        try:
+                            top.grab_release()
+                        except Exception:
+                            pass
+                        try:
+                            res = colorchooser.askcolor(color=self.cfg.get("accent_color", DEFAULT_ACCENT),
+                                                        parent=top, title="Accent colour")
+                        finally:
+                            if alive():
+                                top.after(100, lambda: alive() and top.winfo_viewable() and top.grab_set())
+                        if res and res[1]:
+                            pick(res[1])
+                    nonlocal_chip = ctk.CTkButton(f, text="", width=32, height=32, corner_radius=8,
+                                                  fg_color=self.cfg.get("accent_color", DEFAULT_ACCENT),
+                                                  hover_color=self.cfg.get("accent_color", DEFAULT_ACCENT),
+                                                  border_width=1, border_color=C["border_hi"], command=chooser)
+                    nonlocal_chip.pack(side="left", padx=(0, 8))
+                    nonlocal_chip._ed_static = True
+                    ent = ctk.CTkEntry(f, textvariable=hex_var, width=96, height=32, corner_radius=8, border_width=1,
+                                       font=self.F(12), justify="center")
+                    ent.pack(side="left")
+
+                    def commit(_e=None):
+                        hx = normalize_hex(hex_var.get())
+                        if hx:
+                            if hx != self.cfg.get("accent_color"):
+                                pick(hx)
+                            else:
+                                hex_var.set(hx)
+                            if err["lbl"] is not None:
+                                err["lbl"].configure(text="")
+                        elif err["lbl"] is not None:
+                            err["lbl"].configure(text="Not a colour code")
+                    ent.bind("<Return>", commit)
+                    ent.bind("<FocusOut>", commit, add="+")
+                    self.button(f, "Pick…", chooser, "ghost", width=70, height=32).pack(side="left", padx=(8, 0))
+                    f._chip = nonlocal_chip
+                    return f
+                cf_ = line(g, "Custom colour", "Click the square or Pick… for any colour, or type its code.",
+                           custom, wrap=230)
+                chip = cf_._chip
+                err["lbl"] = self.label(sw, "", 11, "bad", anchor="w")
+                err["lbl"].grid(row=0, column=len(ACCENT_PRESETS), sticky="w", padx=(4, 0))
+                line(g, "Reset to default", "Back to the original violet.",
+                     lambda gg: self.button(gg, "Reset", lambda: (self.set_theme(accent=DEFAULT_ACCENT), sync()),
+                                            "ghost", width=90, height=32))
+
+                g, row = group(row + 1, "Preview")
+                pv = ctk.CTkFrame(g, fg_color="transparent")
+                pv.grid(row=0, column=0, columnspan=2, sticky="ew", padx=16, pady=14)
+                self.button(pv, "Save", lambda: None, "accent", width=96, height=34,
+                            image=self.ico("download", C["on_accent"], 15), compound="left").pack(side="left")
+                self.button(pv, "Open", lambda: None, "ghost", width=80, height=34).pack(side="left", padx=(8, 0))
+                ps = self.segmented(pv, ["Emoji", "Sticker"], lambda _v: None)
+                ps.configure(height=34)
+                ps.set("Emoji")
+                ps.pack(side="left", padx=(8, 0))
+                demo = tk.BooleanVar(value=True)
+                ctk.CTkSwitch(pv, text="", variable=demo, width=46, progress_color=C["accent"], button_color=C["knob"],
+                              button_hover_color=C["knob"], fg_color=C["switch_off"]).pack(side="left", padx=(12, 0))
+                self.label(pv, "Link text", 13, "accent_text").pack(side="left", padx=(6, 0))
+                sync()
+
+                def follow():   # the theme changed somewhere else (Reset all settings, or Windows in System mode)
+                    sync()
+                    sg = mode_seg.get("w")
+                    want = THEME_LABELS.get(self.cfg.get("theme_mode", "dark"), "Dark")
+                    if sg is not None and sg.get() != want:
+                        sg.set(want)
+                on_theme(pv, follow)
 
             def page_saving():
                 head("Saving", "Where emotes go and how they're made.")
@@ -4329,7 +4948,8 @@ def run_gui(start_hidden=False):
                 line(g, "Open “Send to Discord” after saving", "Shows your servers as soon as an emote or sticker is saved.",
                      switch("discord_after_save", value=self.cfg.get("discord_after_save", True)))
 
-            pages = {"General": ("gear", page_general), "Saving": ("folder", page_saving),
+            pages = {"General": ("gear", page_general), "Appearance": ("palette", page_appearance),
+                     "Saving": ("folder", page_saving),
                      "Discord": ("send", page_discord), "Updates": ("refresh", page_updates),
                      "About": ("external", page_about)}
 
@@ -4359,7 +4979,7 @@ def run_gui(start_hidden=False):
                     on = n_ == name
                     b_.configure(fg_color=C["card_hi"] if on else "transparent",
                                  text_color=C["text"] if on else C["muted"],
-                                 image=self.ico(pages[n_][0], C["accent"] if on else C["muted"], 15))
+                                 image=self.ico(pages[n_][0], C["accent_text"] if on else C["muted"], 15))
                 if cur["page"] == name and name in built:
                     return
                 old = built.get(cur["page"])
@@ -4429,7 +5049,7 @@ def run_gui(start_hidden=False):
             box.place(relx=0.5, rely=0.5, relwidth=0.86, relheight=0.78, anchor="center")
             inner = ctk.CTkFrame(box, fg_color="transparent")
             inner.place(relx=0.5, rely=0.5, anchor="center")
-            ctk.CTkLabel(inner, text="", image=self.ico("download", C["accent"], 54)).pack(pady=(0, 14))
+            ctk.CTkLabel(inner, text="", image=self.ico("download", C["accent_text"], 54)).pack(pady=(0, 14))
             self.drop_title = self.label(inner, "Drop to load", 22, bold=True)
             self.drop_title.pack()
             self.drop_sub = self.label(inner, "", 13, "muted")
@@ -4562,13 +5182,17 @@ def run_gui(start_hidden=False):
             lw.grid(row=1, column=0, sticky="nsew", padx=12)
             lw.grid_rowconfigure(0, weight=1)
             lw.grid_columnconfigure(0, weight=1)
-            self.conv_list = tk.Listbox(lw, bg=C["field"], fg=C["text"], selectbackground=C["accent"],
-                                        selectforeground="white", highlightthickness=0, bd=0, activestyle="none",
+            self.conv_list = tk.Listbox(lw, bg=V["field"], fg=V["text"], selectbackground=V["accent_subtle"],
+                                        selectforeground=V["text"], highlightthickness=0, bd=0, activestyle="none",
                                         font=(FAMILY, 10), exportselection=False, selectmode="extended")
             self.conv_list.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
             self.conv_list.bind("<<ListboxSelect>>", lambda _e: self._conv_select())
-            sb = ctk.CTkScrollbar(lw, command=self.conv_list.yview, button_color=C["card_hi"],
-                                  button_hover_color=C["border"])
+            on_theme(self.conv_list, lambda: (
+                self.conv_list.configure(bg=V["field"], fg=V["text"], selectbackground=V["accent_subtle"],
+                                         selectforeground=V["text"]),
+                self._conv_refresh_list(keep_sel=True)))
+            sb = ctk.CTkScrollbar(lw, command=self.conv_list.yview, button_color=C["scroll"],
+                                  button_hover_color=C["scroll_hover"])
             sb.grid(row=0, column=1, sticky="ns", pady=6)
             self.conv_list.configure(yscrollcommand=sb.set)
             self.conv_empty = ctk.CTkFrame(lw, fg_color="transparent")
@@ -4601,7 +5225,8 @@ def run_gui(start_hidden=False):
             cw.grid(row=1, column=0, sticky="nsew", padx=18)
             cw.grid_columnconfigure(0, weight=1)
             cw.grid_rowconfigure(0, weight=1)
-            self.conv_canvas = tk.Canvas(cw, bg=C["discord"], highlightthickness=0, bd=0)
+            self.conv_canvas = tk.Canvas(cw, bg=V["discord"], highlightthickness=0, bd=0)
+            on_theme(self.conv_canvas, lambda: self._retheme_canvas(self.conv_canvas))
             self.conv_canvas.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
             self.conv_canvas.bind("<Configure>", lambda e: self._on_canvas_size("conv", e, self._conv_draw))
             info = ctk.CTkFrame(mid, fg_color="transparent")
@@ -4676,8 +5301,8 @@ def run_gui(start_hidden=False):
             cr.grid(row=14, column=0, **pad)
             cr.grid_columnconfigure(0, weight=1)
             self.cv_colors = ctk.CTkSlider(cr, from_=8, to=256, number_of_steps=31, height=16,
-                                           progress_color=C["accent"], button_color="#ffffff",
-                                           button_hover_color="#ffffff", fg_color=C["card_hi"],
+                                           progress_color=C["accent"], button_color=C["knob"],
+                                           button_hover_color=C["knob"], fg_color=C["switch_off"],
                                            command=lambda v: (self.cv_colors_lbl.configure(text=str(int(v))),
                                                               self._conv_changed()))
             self.cv_colors.set(cfg.get("colors", 256))
@@ -4688,7 +5313,7 @@ def run_gui(start_hidden=False):
             cb.grid(row=15, column=0, pady=(10, 0), **pad)
             cb.grid_columnconfigure(0, weight=1)
             self.conv_btn = self.button(cb, "Convert", self.conv_run, "accent", height=42, corner_radius=12,
-                                        font=self.F(15, True), image=self.ico("download", "#ffffff", 18), compound="left")
+                                        font=self.F(15, True), image=self.ico("download", C["on_accent"], 18), compound="left")
             self.conv_btn.grid(row=0, column=0, sticky="ew")
             self.conv_dest = ctk.CTkLabel(opt, text="", font=self.F(11), text_color=C["faint"], anchor="w",
                                           justify="left", wraplength=290, cursor="hand2")
@@ -4837,8 +5462,8 @@ def run_gui(start_hidden=False):
             top_ = self.conv_list.yview()[0]
             self.conv_list.delete(i)
             self.conv_list.insert(i, self._conv_line(it))
-            col = {"done": C["good"], "over": C["warn"], "error": C["bad"]}.get(it.get("status"))
-            self.conv_list.itemconfigure(i, fg=col or C["text"])
+            col = {"done": V["good"], "over": V["warn"], "error": V["bad"]}.get(it.get("status"))
+            self.conv_list.itemconfigure(i, fg=col or V["text"])
             if was:
                 self.conv_list.selection_set(i)
             self.conv_list.yview_moveto(top_)
@@ -4848,7 +5473,7 @@ def run_gui(start_hidden=False):
             self.conv_list.delete(0, "end")
             for i, it in enumerate(self.conv_items):
                 self.conv_list.insert("end", self._conv_line(it))
-                col = {"done": C["good"], "over": C["warn"], "error": C["bad"]}.get(it.get("status"))
+                col = {"done": V["good"], "over": V["warn"], "error": V["bad"]}.get(it.get("status"))
                 if col:
                     self.conv_list.itemconfigure(i, fg=col)
             if keep_sel:
@@ -4949,9 +5574,10 @@ def run_gui(start_hidden=False):
             cw, ch = max(80, cv.winfo_width()), max(80, cv.winfo_height())
             it = self.conv_items[self.conv_sel] if self.conv_sel is not None and self.conv_sel < len(self.conv_items) else None
             if it is None:
-                cv.create_text(cw // 2, ch // 2 - 12, text="Nothing selected", fill=C["text"], font=(FAMILY, 15, "bold"))
+                cv.create_text(cw // 2, ch // 2 - 12, text="Nothing selected", fill=V["text"], font=(FAMILY, 15, "bold"),
+                               tags=("th_text",))
                 cv.create_text(cw // 2, ch // 2 + 16, text="Drop files on the window, or use Add files",
-                               fill=C["muted"], font=(FAMILY, 11))
+                               fill=V["muted"], font=(FAMILY, 11), tags=("th_muted",))
                 self.conv_before.configure(text="-")
                 self.conv_after.configure(text="-")
                 return
@@ -4997,7 +5623,7 @@ def run_gui(start_hidden=False):
             self.conv_imgs = imgs
             x0, y0 = (cw - nw) // 2, (ch - nh) // 2
             img_id = cv.create_image(x0, y0, anchor="nw", image=imgs[0][0])
-            cv.create_rectangle(x0 - 1, y0 - 1, x0 + nw, y0 + nh, outline="#4a4d57")
+            cv.create_rectangle(x0 - 1, y0 - 1, x0 + nw, y0 + nh, outline=V["outline"], tags=("th_line",))
 
             def step(i=0):
                 if not showing(cv):                     # paused on the other tab / while minimized
@@ -5306,7 +5932,7 @@ def run_gui(start_hidden=False):
             self.button(acc, "Refresh", lambda: load(fresh=True), "flat", width=90, height=26,
                         image=self.ico("refresh", C["muted"], 13), compound="left").pack(side="right")
             lst = ctk.CTkScrollableFrame(right, fg_color=C["card"], corner_radius=14, border_width=1, border_color=C["border"],
-                                         scrollbar_button_color=C["card_hi"], scrollbar_button_hover_color=C["border"])
+                                         scrollbar_button_color=C["scroll"], scrollbar_button_hover_color=C["scroll_hover"])
             lst.grid(row=1, column=0, sticky="nsew")
             lst.grid_columnconfigure(0, weight=1)
             warn = self.label(right, "", 12, "bad", anchor="w", justify="left", wraplength=500)
@@ -5315,8 +5941,11 @@ def run_gui(start_hidden=False):
             res = ctk.CTkTextbox(right, height=130, corner_radius=12, fg_color=C["field"], text_color=C["muted"],
                                  font=self.F(12), wrap="word", border_width=0)
             res.grid(row=4, column=0, sticky="ew")
-            for tag, col in (("ok", C["good"]), ("err", C["bad"]), ("info", C["muted"]), ("wait", C["warn"])):
-                res.tag_config(tag, foreground=col)
+            def res_tags():
+                for tag, col in (("ok", "good"), ("err", "bad"), ("info", "muted"), ("wait", "warn")):
+                    res.tag_config(tag, foreground=V[col])
+            res_tags()
+            on_theme(res, res_tags)
             res.insert("end", "Results will show here.\n", "info")
             res.configure(state="disabled")
             res_state = dict(first=True)
@@ -5918,7 +6547,7 @@ def run_gui(start_hidden=False):
                              font=self.F(14), placeholder_text="Search emotes, e.g. KEKW, catJAM, OdaMeeting…")
             q.grid(row=0, column=1, sticky="ew")
             self.button(head, "Search", lambda: run(reset=True, query=q.get().strip()), "accent", width=100,
-                        height=40, image=self.ico("search", "#ffffff", 15), compound="left").grid(row=0, column=2, padx=(8, 0))
+                        height=40, image=self.ico("search", C["on_accent"], 15), compound="left").grid(row=0, column=2, padx=(8, 0))
             cat = self.segmented(head, list(CATEGORIES), lambda v: run(reset=True, cat=CATEGORIES[v]))
             cat.set("Trending")
             cat.grid(row=0, column=3, padx=(12, 0))
@@ -5933,9 +6562,9 @@ def run_gui(start_hidden=False):
             wrap.grid(row=2, column=0, sticky="nsew", padx=20)
             wrap.grid_columnconfigure(0, weight=1)
             wrap.grid_rowconfigure(0, weight=1)
-            cv = tk.Canvas(wrap, bg=C["card"], highlightthickness=0, bd=0, yscrollincrement=px(24))
+            cv = tk.Canvas(wrap, bg=V["card"], highlightthickness=0, bd=0, yscrollincrement=px(24))
             cv.grid(row=0, column=0, sticky="nsew", padx=(px(10), 0), pady=px(10))
-            bar = ctk.CTkScrollbar(wrap, command=cv.yview, button_color=C["card_hi"], button_hover_color=C["border"])
+            bar = ctk.CTkScrollbar(wrap, command=cv.yview, button_color=C["scroll"], button_hover_color=C["scroll_hover"])
             bar.grid(row=0, column=1, sticky="ns", padx=(0, 4), pady=8)
             fill_job = {"id": None}
 
@@ -5966,8 +6595,18 @@ def run_gui(start_hidden=False):
             F_TAG = (FAMILY, -px(11))
             F_BTN = (FAMILY, -px(12), "bold")
             ICONS = {}
-            for nm_, col_ in (("download", "#ffffff"), ("check", "#ffffff"), ("refresh", "#ffffff")):
-                ICONS[nm_] = ImageTk.PhotoImage(draw_icon(nm_, col_, px(13)))
+
+            def make_icons():   # icons sit on the accent / green / red buttons: drawn in readable colours
+                for nm_, col_ in (("download", V["on_accent"]), ("check", readable_on(V["good"])),
+                                  ("refresh", readable_on(V["bad"]))):
+                    ICONS[nm_] = ImageTk.PhotoImage(draw_icon(nm_, col_, px(13)))
+            make_icons()
+
+            def retheme():
+                make_icons()
+                cv.configure(bg=V["card"])
+                redraw_all()
+            on_theme(cv, retheme)
 
             def rrect(x1, y1, x2, y2, r, **kw):
                 pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2 - r, y2,
@@ -5995,7 +6634,7 @@ def run_gui(start_hidden=False):
             def button(x1, y1, x2, y2, text, base, hot, cmd, tag, icon=None):
                 r = rrect(x1, y1, x2, y2, px(8), fill=base, outline="", tags=(tag,))
                 tx = (x1 + x2) // 2 + (px(8) if icon else 0)
-                t = cv.create_text(tx, (y1 + y2) // 2, text=text, fill="white" if base != C["card"] else C["text"],
+                t = cv.create_text(tx, (y1 + y2) // 2, text=text, fill=V["text"] if base == V["card"] else readable_on(base),
                                    font=F_BTN, tags=(tag,))
                 ic = None
                 if icon:
@@ -6014,32 +6653,32 @@ def run_gui(start_hidden=False):
                 w, h = emote_size(ref)
                 c, r_ = auto_grid(w, h)
                 n = c * r_
-                rrect(x, y, x + CW, y + CH, px(12), fill=C["card_hi"], outline="", tags=(f"card{i}",))
-                rrect(x + px(8), y + px(8), x + CW - px(8), y + px(8) + TH, px(8), fill=C["discord"], outline="",
+                rrect(x, y, x + CW, y + CH, px(12), fill=V["card_hi"], outline="", tags=(f"card{i}",))
+                rrect(x + px(8), y + px(8), x + CW - px(8), y + px(8) + TH, px(8), fill=V["discord"], outline="",
                       tags=(f"thumbbg{i}", f"openarea{i}"))
                 if ref.id in st["thumbs"]:
                     place_thumb(i)
                 name = ref.name if len(ref.name) <= 17 else ref.name[:16] + "…"
-                cv.create_text(x + CW // 2, y + px(8) + TH + px(17), text=name, fill=C["text"], font=F_NAME,
+                cv.create_text(x + CW // 2, y + px(8) + TH + px(17), text=name, fill=V["text"], font=F_NAME,
                                tags=(f"openarea{i}",))
                 tag = f"{'GIF' if ref.animated else 'PNG'} · " + (
                     "sticker" if self.target == "sticker" else ("1 emote" if n == 1 else f"{n} pieces"))
                 cv.create_text(x + CW // 2, y + px(8) + TH + px(36), text=tag, font=F_TAG,
-                               fill=C["accent"] if n > 1 and self.target != "sticker" else C["faint"])
+                               fill=V["accent_text"] if n > 1 and self.target != "sticker" else V["faint"])
                 by1, by2 = y + CH - px(38), y + CH - px(10)
                 mid = x + CW // 2
-                button(x + px(8), by1, mid - px(3), by2, "Open", C["card"], C["border"],
+                button(x + px(8), by1, mid - px(3), by2, "Open", V["card"], V["border"],
                        lambda ref=ref: open_it(ref), f"open{i}")
                 state = st["saved"].get(ref.id)
                 if state == "ok":
-                    base, txt, icon = C["good"], "Saved", "check"
+                    base, txt, icon = V["good"], "Saved", "check"
                 elif state == "err":
-                    base, txt, icon = C["bad"], "Retry", "refresh"
+                    base, txt, icon = V["bad"], "Retry", "refresh"
                 elif state == "busy":
-                    base, txt, icon = C["accent_hover"], "Saving…", None
+                    base, txt, icon = V["accent_hover"], "Saving…", None
                 else:
-                    base, txt, icon = C["accent"], "Save", "download"
-                button(mid + px(3), by1, x + CW - px(8), by2, txt, base, C["accent_hover"] if state != "ok" else base,
+                    base, txt, icon = V["accent"], "Save", "download"
+                button(mid + px(3), by1, x + CW - px(8), by2, txt, base, V["accent_hover"] if state != "ok" else base,
                        lambda i=i, ref=ref: save_it(i, ref), f"save{i}", icon)
                 cv.tag_bind(f"openarea{i}", "<Double-Button-1>", lambda _e, ref=ref: open_it(ref))
 
@@ -6134,7 +6773,7 @@ def run_gui(start_hidden=False):
                 cv.delete("all")
                 st["cols"] = layout_cols()
                 if not st["refs"] and not st["loading"]:
-                    cv.create_text(cv.winfo_width() // 2, px(60), text="No emotes found.", fill=C["muted"],
+                    cv.create_text(cv.winfo_width() // 2, px(60), text="No emotes found.", fill=V["muted"],
                                    font=(FAMILY, -px(14)))
                 for i in range(len(st["refs"])):
                     draw_card(i)
@@ -6331,10 +6970,15 @@ def run_gui(start_hidden=False):
 
 
         # ================= tray flyout (same look as Plume / LiteDock) =================
-        FL = dict(bg="#13151E", panel="#1A1D2A", hover="#242840", press="#2E2858", line="#262A3B",
-                  edge="#2E3348", text="#E8EAF2", muted="#8A91A6", dim="#5C6378", accent="#7C5CFF",
-                  accent_hi="#9479FF", accent_press="#6A4BEB", chip="#1F2333", green="#34D399",
-                  amber="#FBBF24", red="#F87171", red_bg="#2C2030", tint="#1F1B3A")
+        @property
+        def FL(self):
+            """The tray panel's colours, from the current theme (the panel is rebuilt when the theme changes)."""
+            return dict(bg=V["card"], panel=V["card_hi"], hover=V["card_hi"], press=V["accent_subtle"],
+                        line=V["border"], edge=V["border_hi"], text=V["text"], muted=V["muted"], dim=V["faint"],
+                        accent=V["accent"], accent_hi=V["accent_text"], accent_press=V["accent_active"],
+                        accent_hover=V["accent_hover"], on_accent=V["on_accent"], chip=V["card_hi"],
+                        green=V["good"], amber=V["warn"], red=V["bad"], red_bg=V["bad_subtle"],
+                        tint=V["accent_subtle"])
 
         def _icon_font(self):
             if not hasattr(self, "_icfont"):
@@ -6384,7 +7028,7 @@ def run_gui(start_hidden=False):
             return (self.busy, self.status.cget("text") if self.busy else "", self.upd_state, upd,
                     self.upd_progress if self.upd_state == "downloading" else 0, self.saved_count,
                     self.cfg.get("save_preset", "app"), id(self.clip_ref) if self.clip_ref is not None else None,
-                    id(getattr(self, "_banner_ctk", None)))
+                    id(getattr(self, "_banner_ctk", None)), THEME["gen"])
 
         def _flyout_refresh(self):
             was_open = self.flyout is not None and self.flyout.winfo_exists()
@@ -6518,7 +7162,7 @@ def run_gui(start_hidden=False):
                 parts = [il, tl]
                 if badge:
                     b = ctk.CTkLabel(f, text=badge, font=ctk.CTkFont(family=FAMILY, size=11, weight="bold"),
-                                     text_color="white", fg_color=L["accent"], corner_radius=9, width=40, height=18)
+                                     text_color=L["on_accent"], fg_color=L["accent"], corner_radius=9, width=40, height=18)
                     b.pack(side="right", padx=12)
                     parts.append(b)
                 elif right:
@@ -6579,9 +7223,9 @@ def run_gui(start_hidden=False):
                 sv.pack(side="right", padx=10)
                 sv.pack_propagate(False)
                 sl1 = ctk.CTkLabel(sv, text=" Save", font=ctk.CTkFont(family=FAMILY, size=12, weight="bold"),
-                                   text_color="white", image=self.ico("download", "#ffffff", 14), compound="left")
+                                   text_color=L["on_accent"], image=self.ico("download", L["on_accent"], 14), compound="left")
                 sl1.pack(expand=True)
-                hoverable(sv, [sl1], self.on_clip_save, L["accent"], L["accent_hi"])
+                hoverable(sv, [sl1], self.on_clip_save, L["accent"], L["accent_hover"])
 
             row("search", "Browse 7TV", lambda: (self.show_window(), self.open_browser()))
             row("paste", "Save copied 7TV link", self.save_clipboard_link)
@@ -6622,9 +7266,9 @@ def run_gui(start_hidden=False):
             ex.configure(width=86)
             ex.pack(side="right", fill="y")
             ex.pack_propagate(False)
-            op, op_parts, _, _ = pill(ft, "open", "Open app", True, L["accent"], "white")
+            op, op_parts, _, _ = pill(ft, "open", "Open app", True, L["accent"], L["on_accent"])
             op.pack(side="left", fill="both", expand=True, padx=(0, 6))
-            hoverable(op, op_parts, self.show_window, L["accent"], L["accent_hi"])
+            hoverable(op, op_parts, self.show_window, L["accent"], L["accent_hover"])
             hoverable(ex, ex_parts, self.quit_app, L["chip"], L["red_bg"], ei, L["red"], L["text"], et, L["red"], L["text"])
             win.bind("<Escape>", lambda _e: self.close_flyout())
 
@@ -6765,10 +7409,10 @@ def run_gui(start_hidden=False):
 
         def _set_update_btn(self, text, kind="ghost", icon=None):
             styles = {"ghost": (C["card_hi"], C["border"], C["text"]),
-                      "accent": (C["accent"], C["accent_hover"], "white"),
+                      "accent": (C["accent"], C["accent_hover"], C["on_accent"]),
                       "ok": (C["card_hi"], C["border"], C["good"])}
             fg, hov, tc = styles[kind]
-            img = self.ico(icon, tc if tc.startswith("#") else "#ffffff", 15) if icon else None
+            img = self.ico(icon, tc, 15) if icon else None
             self.update_btn.configure(text=text, fg_color=fg, hover_color=hov, text_color=tc, image=img,
                                       compound="left")
 
