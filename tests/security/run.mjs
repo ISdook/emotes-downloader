@@ -628,6 +628,15 @@ section("CORS / CSRF / security headers  (testing-cors-misconfiguration)");
     for (const [h, re] of Object.entries(need)) if (!re.test(r.headers.get(h) || "")) bad3.push(`${p} missing ${h}`);
   }
   check("security headers on pages, scripts, JSON, errors and redirects", bad3.length === 0, bad3.slice(0, 5).join("; "));
+  // Chrome logs a console error for a Permissions-Policy feature it doesn't know (e.g. the retired interest-cohort),
+  // which a quiet browser run can miss, so the feature names are checked against a list of real, current ones.
+  const KNOWN_FEATURES = new Set(["accelerometer", "autoplay", "camera", "clipboard-read", "clipboard-write", "display-capture", "fullscreen", "geolocation", "gyroscope", "magnetometer", "microphone", "midi", "payment", "picture-in-picture", "publickey-credentials-get", "usb", "screen-wake-lock", "web-share", "xr-spatial-tracking"]);
+  const badFeat = [];
+  for (const p of ["/dashboard", "/app.js", "/api/config", "/nope"]) {
+    const pp = (await call(p)).headers.get("permissions-policy") || "";
+    for (const f of pp.split(",").map((x) => x.trim().split("=")[0]).filter(Boolean)) if (!KNOWN_FEATURES.has(f)) badFeat.push(`${p}: ${f}`);
+  }
+  check("Permissions-Policy only names features browsers know (no retired ones like interest-cohort)", badFeat.length === 0, badFeat.join("; "));
   const page = await call("/dashboard");
   const csp = page.headers.get("content-security-policy") || "";
   check("page CSP: default-src 'self', no inline/eval scripts, frame-ancestors none, base-uri none, object-src none", /default-src 'self'/.test(csp) && !/unsafe-inline|unsafe-eval/.test(csp) && /script-src 'self'/.test(csp) && /frame-ancestors 'none'/.test(csp) && /base-uri 'none'/.test(csp) && /object-src 'none'/.test(csp), csp);
