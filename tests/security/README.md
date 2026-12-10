@@ -29,3 +29,15 @@ Not covered here (can't be measured offline): real CPU time per request (use `np
 startup profile), and zone-level WAF / Bot Fight Mode (not available on `*.workers.dev`).
 The Cache API (`caches.default`) works locally but does nothing on `*.workers.dev`, so the in-memory layer in
 `cached()` is what saves Discord / 7TV calls in production; this bench can't show the difference.
+
+## Live check (read-only, at most 20 requests)
+
+```
+node tests/security/live-check.mjs https://emotes-downloader.isdook.workers.dev --browser
+```
+
+Checks headers, CORS, 401/403 on protected routes, the OAuth state cookie flags and (with `--browser`) that the
+dashboard renders in Chromium with no console errors. It stops itself at 20 requests, never touches `/cdn-cgi/`,
+and sends a normal browser User-Agent. `GET /login` stores one login-state row in D1 (that's the only write).
+`node tests/security/serve.mjs` starts the offline Worker on http://127.0.0.1:8797 so you can try the script
+without touching anything real.
