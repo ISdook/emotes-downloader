@@ -961,6 +961,11 @@
   // ------------------------------------------------------------ changelog (website + bot)
   // Newest first. Add an entry for every change to the website or the bot that people can see.
   var WEB_CHANGES = [
+    { date: "2026-12-10", title: "Safer and steadier", items: [
+      ["fix", "Stronger protection for the website and the bot: tighter security headers, safer downloads from 7TV and Discord, and limits on request size."],
+      ["change", "Logging in, adding emotes and other actions now have a per-minute limit, so one person can't slow the bot down for everyone. You will only notice it if you send a lot of requests very fast; wait a minute and try again."],
+      ["fix", "Slash commands that Discord signed more than 5 minutes ago are refused, so an old copy of a command can't be replayed."],
+    ] },
     { date: "2026-12-01", title: "More reliable downloads and adding", items: [
       ["fix", "Server ZIP downloads no longer miss files when Discord says \u201cslow down\u201d: the page waits and tries again."],
       ["fix", "ZIPs never contain names Windows can't unzip, like CON or NUL (they get a _ added)."],

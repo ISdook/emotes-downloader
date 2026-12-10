@@ -151,6 +151,17 @@ Bot rules:
   - `cd backend && npm i --no-save playwright-core && LANG=C.UTF-8 node test/stress.mjs`: 7TV 429 / broken JSON / cut-off files, Discord dropping connections, 40 adds at once, and the export page ZIP with 345 emotes + 124 stickers while the CDN answers 429 / 503 (needs Google Chrome; set `CHROME=` for another path).
 - When a change affects layout, take a screenshot and look at it.
 
+## Backend security rules (v1.15 audit)
+
+- **Run `cd backend && npm run test:security` after any backend change** (zero quota, fully offline, see `tests/security/README.md`), plus `node test/run.mjs`.
+- **7TV answers are untrusted data.** Only `https://cdn.7tv.app/<folder>/<id>` is ever fetched (`cdnBase`), file names must match `FILE_NAME`, redirects are never followed (`redirect: "manual"`), and a file is read with a cap (`MAX_7TV_FILE`). `SEVENTV_CDN` (a var) adds one allowed origin for tests only.
+- **Read request bodies with `readJson` / `readForm` / `readBody`** (hard size caps, 413 over the limit). Never `req.json()` / `req.text()` / `req.formData()` directly: the Free plan has 128 MB memory and 10 ms CPU.
+- **Rate limits** are Workers Rate Limiting bindings (`[[ratelimits]]` in `wrangler.toml`, no KV or D1 writes). Anonymous routes use `CF-Connecting-IP` (the edge sets it); signed-in routes use the user id. Never key a limit on `X-Forwarded-For` / `True-Client-IP`. Starting a login writes a D1 row, so `/login` and `/auth/app` have the tightest limits (D1 free plan: 100,000 row writes a day, and it fails hard when used up).
+- **`redirect_uri` comes from `PUBLIC_URL`**, never from the request's Host.
+- **`caches.default` does nothing on `*.workers.dev`.** `cached()` has an in-memory layer for that. Never put permission decisions in it (`authorize()` reads the member live).
+- Every answer gets the headers in `EVERYWHERE` (HSTS, nosniff, frame deny, COOP, permissions policy) through `secure()` in `fetch()`. Cookie-authenticated requests need a same-origin `Origin` for every non-GET and are refused when the browser says `Sec-Fetch-Site: cross-site`.
+- Slash-command requests older than 5 minutes are refused (replay). The export file proxy sets the content type from the file extension and sandboxes the answer.
+
 ## Error log
 
 - Errors go to `%LOCALAPPDATA%\EmotesDownloader\logs\errors.log` (rolls to `errors.old.log` past 1 MB). Call `log_error(msg, exc)` wherever an exception is caught and shown to the user; `say(msg, "err")` logs by itself (pass `log=False` if you already called `log_error` with the traceback).

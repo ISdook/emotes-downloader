@@ -40,7 +40,7 @@ execSync(`npx wrangler d1 execute emotes-downloader --local --command "${sql}"`,
 
 const fake = spawn("node", [fileURLToPath(new URL("./fake.mjs", import.meta.url))], { stdio: "ignore" });
 const wr = spawn("npx", ["wrangler", "dev", "--port", "8787", "--test-scheduled", "--var", `DISCORD_API:${FAKE}/api/v10`,
-  "--var", `SEVENTV_API:${FAKE}/v3`, "--var", `SEVENTV_GQL:${FAKE}/v3/gql`, "--var", `DISCORD_PUBLIC_KEY:${pubHex}`], { cwd: BACK, env, shell: WIN, stdio: ["ignore", "pipe", "pipe"] });
+  "--var", `SEVENTV_API:${FAKE}/v3`, "--var", `SEVENTV_CDN:${FAKE}`, "--var", `SEVENTV_GQL:${FAKE}/v3/gql`, "--var", `DISCORD_PUBLIC_KEY:${pubHex}`], { cwd: BACK, env, shell: WIN, stdio: ["ignore", "pipe", "pipe"] });
 let wlog = "";
 wr.stdout.on("data", (d) => { wlog += d; });
 wr.stderr.on("data", (d) => { wlog += d; });

@@ -57,6 +57,9 @@ jobs:
       - name: Install wrangler
         run: npm install --no-audit --no-fund
 
+      - name: Security tests (offline: fake Discord / 7TV, nothing leaves the runner)
+        run: npm run test:security
+
       - name: Database (create once, then apply migrations)
         run: |
           find_db() {
