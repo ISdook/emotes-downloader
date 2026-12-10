@@ -41,3 +41,37 @@ fallthrough = false
 type = "Data"
 globs = ["**/*.png"]
 fallthrough = false
+
+# Rate limits (Workers Rate Limiting binding: free on every plan, no KV or D1 writes). Counts are per Cloudflare
+# location and approximate. Anonymous routes are keyed by the connecting IP (CF-Connecting-IP, which the edge
+# sets itself), signed-in routes by the user's Discord ID, so changing X-Forwarded-For / True-Client-IP does
+# nothing. namespace_id only has to be a number that no other limiter in this Cloudflare account uses.
+[[ratelimits]]            # /login, /auth/*: starting a login writes to D1, so this is the tightest (per IP)
+name = "RL_AUTH"
+namespace_id = "815301"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]            # all logins started, whoever asks: keeps the daily D1 write budget safe
+name = "RL_GLOBAL"
+namespace_id = "815302"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]            # other anonymous routes and every /api/ call before the login is looked up (per IP)
+name = "RL_ANON"
+namespace_id = "815303"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]            # every signed-in /api/ call (per user)
+name = "RL_API"
+namespace_id = "815304"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]            # adding, renaming, deleting, settings, 7TV search, slash commands (per user)
+name = "RL_WRITE"
+namespace_id = "815305"
+simple = { limit = 120, period = 60 }
+
+[[ratelimits]]            # the ZIP page's file proxy (per signed link owner): a big server is hundreds of files
+name = "RL_FILE"
+namespace_id = "815306"
+simple = { limit = 600, period = 60 }

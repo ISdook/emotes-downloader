@@ -74,6 +74,67 @@ class HttpError extends Error {
 
 const fail = (status, message, extra) => { throw new HttpError(status, message, extra); };
 
+// ---------------------------------------------------------------- limits (Workers Free: 10 ms CPU, 128 MB memory)
+
+// Largest bodies each route accepts. Read with a hard stop, so a 100 MB upload can't fill the Worker's memory
+// (or burn its CPU in a regex) before any check runs.
+const MAX_JSON = 32 * 1024;
+const MAX_EMOJI_BODY = Math.ceil(MAX_EMOJI * 4 / 3) + 4096;    // base64 of 256 KB + the JSON around it
+const MAX_STICKER_BODY = 512 * 1024 + 16 * 1024;                          // the file + form fields
+const MAX_INTERACTION = 100 * 1024;
+const MAX_7TV_FILE = 12 * 1024 * 1024;                                     // biggest 7TV file read into memory
+
+// Reads a request body up to `max` bytes. Over that: 413, and the rest of the upload is never read.
+async function readBody(req, max) {
+  const declared = Number(req.headers.get("content-length"));
+  if (declared > max) fail(413, "That request is too big.", { code: "too_big" });
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      fail(413, "That request is too big.", { code: "too_big" });
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
+}
+
+async function readJson(req, max = MAX_JSON) {
+  const bytes = await readBody(req, max);
+  let v;
+  try { v = JSON.parse(new TextDecoder().decode(bytes)); } catch { fail(400, "Bad request."); }
+  if (!v || typeof v !== "object" || Array.isArray(v)) fail(400, "Bad request.");
+  return v;
+}
+
+async function readForm(req, max) {
+  const bytes = await readBody(req, max);
+  const again = new Request(req.url, { method: "POST", headers: { "content-type": req.headers.get("content-type") || "" }, body: bytes });
+  return again.formData().catch(() => fail(400, "Bad request."));
+}
+
+// Workers Rate Limiting bindings (wrangler.toml [[ratelimits]], free on every plan, no KV or D1 writes).
+// Anonymous routes are keyed by the connecting IP (set by Cloudflare's edge, which overwrites any value a
+// client sends; X-Forwarded-For / True-Client-IP are never read). Signed-in routes are keyed by the user.
+// A missing binding (local tests without one) lets the request through.
+async function throttle(env, name, key) {
+  const rl = env[name];
+  if (!rl || typeof rl.limit !== "function") return;
+  let ok = true;
+  try { ok = (await rl.limit({ key: String(key).slice(0, 100) })).success; } catch { ok = true; }
+  if (!ok) fail(429, "Too many requests. Please wait a minute and try again.", { code: "rate_limited", retry_after: 30 });
+}
+const clientIp = (req) => req.headers.get("cf-connecting-ip") || "unknown";
+
 function b64url(bytes) {
   let s = "";
   for (const b of bytes) s += String.fromCharCode(b);
@@ -114,6 +175,12 @@ function timingSafeEqual(a, b) {
 function hexToBytes(hex) {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return out;
+}
+
+function noStore(res) {
+  const out = new Response(null, res);       // Response.redirect() headers are immutable: copy it
+  out.headers.set("cache-control", "no-store");
   return out;
 }
 
@@ -227,18 +294,38 @@ function discordError(r) {
 }
 
 // Small shared caches (per Worker instance, plus the edge cache for a few seconds).
+// The edge cache (caches.default) does nothing on *.workers.dev ("no impact" says Cloudflare's docs), so a
+// small in-memory layer sits in front of it: the Worker instance remembers answers for `ttl` seconds. That is
+// what keeps /api/stats, the server lists and the 7TV search from calling Discord / 7TV on every request.
+// Never used for anything that decides who may do what (permissions are always read live).
+const MEM = new Map();
+const MEM_MAX = 200;
+
 async function cached(key, ttl, fn) {
-  const cache = caches.default;
+  const t = now();
+  const m = MEM.get(key);
+  if (m && m.exp > t) return m.value;
   const req = new Request(`https://cache.emotes-downloader.internal/${key}`);
-  const hit = await cache.match(req);
-  if (hit) return hit.json();
-  const value = await fn();
-  await cache.put(req, new Response(JSON.stringify(value), { headers: { "cache-control": `max-age=${ttl}` } }));
+  let value;
+  try {
+    const hit = await caches.default.match(req);
+    if (hit) value = await hit.json();
+  } catch { /* no edge cache here */ }
+  if (value === undefined) {
+    value = await fn();
+    try {
+      await caches.default.put(req, new Response(JSON.stringify(value), { headers: { "cache-control": `max-age=${ttl}` } }));
+    } catch { /* no edge cache here */ }
+  }
+  MEM.delete(key);
+  MEM.set(key, { exp: t + ttl * 1000, value });
+  while (MEM.size > MEM_MAX) MEM.delete(MEM.keys().next().value);       // oldest first
   return value;
 }
 
 async function forgetCache(key) {
-  await caches.default.delete(new Request(`https://cache.emotes-downloader.internal/${key}`));
+  MEM.delete(key);
+  try { await caches.default.delete(new Request(`https://cache.emotes-downloader.internal/${key}`)); } catch { /* none */ }
 }
 
 // IDs of the servers the bot is in. Server-side only, never sent to anyone.
@@ -246,7 +333,7 @@ async function botGuildIds(env) {
   return cached("bot-guilds", 60, async () => {
     const ids = [];
     let after = "";
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 40; i++) {              // stays under the 50-subrequest limit
       const r = await discord(env, "GET", `/users/@me/guilds?limit=200${after ? `&after=${after}` : ""}`, { bot: true });
       if (r.status !== 200) throw discordError(r);
       ids.push(...r.data.map((g) => g.id));
@@ -366,7 +453,7 @@ function sessionToken(req) {
 
 async function getSession(req, env) {
   const st = sessionToken(req);
-  if (!st || st.token.length < 20) return null;
+  if (!st || st.token.length < 20 || st.token.length > 200) return null;
   const id = await sha256hex(st.token);
   const row = await env.DB.prepare("SELECT * FROM sessions WHERE id = ?").bind(id).first();
   if (!row) return null;
@@ -385,9 +472,15 @@ async function requireSession(req, env) {
   const s = await getSession(req, env);
   if (!s) fail(401, "Please log in with Discord.", { code: "login" });
   // Browsers: state-changing requests must come from our own pages (no CSRF).
-  if (s.viaCookie && !["GET", "HEAD"].includes(req.method)) {
-    const origin = req.headers.get("origin");
-    if (origin !== new URL(req.url).origin) fail(403, "Blocked: this request didn't come from the dashboard.");
+  if (s.viaCookie) {
+    // A page on another site can make the browser send our cookie. Our own pages are same-origin; a browser
+    // also says so itself with Sec-Fetch-Site, so a cross-site request is refused for every method.
+    const site = req.headers.get("sec-fetch-site");
+    if (site === "cross-site") fail(403, "Blocked: this request didn't come from the dashboard.");
+    if (!["GET", "HEAD"].includes(req.method)) {
+      const origin = req.headers.get("origin");
+      if (origin !== publicOrigin(env, req)) fail(403, "Blocked: this request didn't come from the dashboard.");
+    }
   }
   return s;
 }
@@ -415,6 +508,12 @@ async function expired(env, s) {
 
 // ---------------------------------------------------------------- login with Discord
 
+// The address Discord sends people back to. From PUBLIC_URL, never from the request's Host, so a made-up Host
+// header can't change where a login code is sent.
+function publicOrigin(env, req) {
+  try { return new URL(env.PUBLIC_URL).origin; } catch { return new URL(req.url).origin; }
+}
+
 function authorizeUrl(env, origin, state, switchAccount) {
   const q = new URLSearchParams({
     client_id: env.DISCORD_CLIENT_ID, response_type: "code", scope: "identify guilds",
@@ -432,7 +531,7 @@ async function loginWeb(req, env) {
   return new Response(null, {
     status: 302,
     headers: {
-      location: authorizeUrl(env, url.origin, state, url.searchParams.has("switch")),
+      location: authorizeUrl(env, publicOrigin(env, req), state, url.searchParams.has("switch")),
       // ties the login to this browser
       "set-cookie": `ed_state=${state}; Path=/auth; Max-Age=600; HttpOnly; Secure; SameSite=Lax`,
     },
@@ -451,7 +550,7 @@ async function loginApp(req, env) {
   await env.DB.prepare(
     "INSERT INTO login_states (state, kind, app_state, challenge, switch, created_at) VALUES (?, 'app', ?, ?, ?, ?)")
     .bind(state, appState, challenge, url.searchParams.has("switch") ? 1 : 0, now()).run();
-  return Response.redirect(authorizeUrl(env, url.origin, state, url.searchParams.has("switch")), 302);
+  return noStore(Response.redirect(authorizeUrl(env, publicOrigin(env, req), state, url.searchParams.has("switch")), 302));
 }
 
 async function callback(req, env) {
@@ -467,7 +566,7 @@ async function callback(req, env) {
   }
   const back = (params) => {
     if (row.kind === "app") {
-      return Response.redirect(`${APP_REDIRECT}?${new URLSearchParams({ ...params, state: row.app_state })}`, 302);
+      return noStore(Response.redirect(`${APP_REDIRECT}?${new URLSearchParams({ ...params, state: row.app_state })}`, 302));
     }
     return null;
   };
@@ -479,16 +578,16 @@ async function callback(req, env) {
       await env.DB.prepare(
         "INSERT INTO login_states (state, kind, app_state, challenge, switch, created_at) VALUES (?, ?, ?, ?, 1, ?)")
         .bind(st2, row.kind, row.app_state, row.challenge, now()).run();
-      const headers = { location: authorizeUrl(env, url.origin, st2, true) };
+      const headers = { location: authorizeUrl(env, publicOrigin(env, req), st2, true), "cache-control": "no-store" };
       if (row.kind === "web") headers["set-cookie"] = `ed_state=${st2}; Path=/auth; Max-Age=600; HttpOnly; Secure; SameSite=Lax`;
       return new Response(null, { status: 302, headers });
     }
-    return back({ error: "cancelled" }) || Response.redirect(`${url.origin}/`, 302);
+    return back({ error: "cancelled" }) || noStore(Response.redirect(`${publicOrigin(env, req)}/`, 302));
   }
   const tok = await discord(env, "POST", "/oauth2/token", {
     form: {
       client_id: env.DISCORD_CLIENT_ID, client_secret: env.DISCORD_CLIENT_SECRET,
-      grant_type: "authorization_code", code, redirect_uri: `${url.origin}/auth/callback`,
+      grant_type: "authorization_code", code, redirect_uri: `${publicOrigin(env, req)}/auth/callback`,
     },
   });
   if (tok.status !== 200) {
@@ -508,7 +607,8 @@ async function callback(req, env) {
   return new Response(null, {
     status: 302,
     headers: [
-      ["location", `${url.origin}/dashboard`],
+      ["location", `${publicOrigin(env, req)}/dashboard`],
+      ["cache-control", "no-store"],
       ["set-cookie", `ed_session=${token}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`],
       ["set-cookie", "ed_state=; Path=/auth; Max-Age=0; HttpOnly; Secure; SameSite=Lax"],
     ],
@@ -517,7 +617,7 @@ async function callback(req, env) {
 
 // Desktop app swaps the one-time ticket (+ its secret verifier) for its session token.
 async function redeem(req, env) {
-  const body = await req.json().catch(() => ({}));
+  const body = await readJson(req, 4096).catch(() => ({}));
   const ticket = String(body.ticket || "");
   const verifier = String(body.verifier || "");
   const row = ticket && await env.DB.prepare("SELECT * FROM tickets WHERE ticket = ?").bind(ticket).first();
@@ -533,7 +633,7 @@ async function redeem(req, env) {
 
 async function logout(req, env) {
   const s = await getSession(req, env);
-  if (s && s.viaCookie && req.headers.get("origin") !== new URL(req.url).origin) {
+  if (s && s.viaCookie && req.headers.get("origin") !== publicOrigin(env, req)) {
     fail(403, "Blocked: this request didn't come from the dashboard.");
   }
   if (s) {
@@ -612,6 +712,7 @@ const VIA = { app: "Desktop app", web: "Dashboard", "7tv": "Dashboard (7TV)", co
 
 async function createEmoji(env, { guildId, user, name, image, source, audit }) {
   if (!EMOJI_NAME.test(name)) fail(400, "Emoji names can only use letters, numbers and _, 2–32 characters.");
+  if (typeof image !== "string" || image.length > MAX_EMOJI_BODY) fail(413, "Emojis must be 256 KB or smaller.");
   const m = /^data:image\/(png|gif|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(image || "");
   if (!m) fail(400, "The image must be a PNG, GIF, JPEG or WebP file.");
   if (Math.floor(m[2].length * 3 / 4) > MAX_EMOJI) fail(413, "Emojis must be 256 KB or smaller.");
@@ -632,7 +733,7 @@ async function createEmoji(env, { guildId, user, name, image, source, audit }) {
 async function apiAddEmoji(req, env, s, guildId, audit) {
   await authorize(env, guildId, s.user_id, CAN_UPLOAD);
   await checkUploadLimit(env, s.user_id);
-  const body = await req.json().catch(() => fail(400, "Bad request."));
+  const body = await readJson(req, MAX_EMOJI_BODY);
   const emoji = await createEmoji(env, {
     guildId, user: { id: s.user_id, name: s.user_name }, name: String(body.name || ""), image: String(body.image || ""),
     source: s.kind === "app" ? "app" : "web", audit,
@@ -671,7 +772,7 @@ async function createSticker(env, { guildId, user, name, file, fileName, tags, s
 async function apiAddSticker(req, env, s, guildId, audit) {
   await authorize(env, guildId, s.user_id, CAN_UPLOAD);
   await checkUploadLimit(env, s.user_id);
-  const form = await req.formData().catch(() => fail(400, "Bad request."));
+  const form = await readForm(req, MAX_STICKER_BODY);
   const file = form.get("file");
   const sticker = await createSticker(env, {
     guildId, user: { id: s.user_id, name: s.user_name }, name: form.get("name"), file,
@@ -701,11 +802,12 @@ async function sevenTvGet(url, tries = 3) {
     if (i) await new Promise((res) => setTimeout(res, last && last.wait ? last.wait : 400 * i));
     let r;
     try {
-      r = await fetch(url, { headers: { "User-Agent": "EmotesDownloader" } });
+      r = await fetch(url, { headers: { "User-Agent": "EmotesDownloader" }, redirect: "manual" });
     } catch {
       last = { status: 0 };
       continue;
     }
+    if (r.status >= 300 && r.status < 400) return { ok: false, status: 502, headers: new Headers() };   // a redirect is never followed
     if (r.status === 429 || r.status >= 500) {
       const ra = Number(r.headers.get("retry-after"));
       last = { status: r.status, wait: ra > 0 ? Math.min(2, ra) * 1000 + 100 : 0 };
@@ -715,6 +817,27 @@ async function sevenTvGet(url, tries = 3) {
   }
   return { ok: false, status: last ? last.status || 502 : 502, headers: new Headers() };
 }
+
+// Where 7TV says an emote's files are. 7TV's answer is data from outside, so it is never followed blindly:
+// only 7TV's own CDN (https://cdn.7tv.app/<folder>/<id>) is fetched, never another host, an IP address, a port,
+// a login in the URL or a redirect to somewhere else. SEVENTV_CDN overrides the allowed address (tests only).
+function cdnOrigins(env) {
+  const list = ["https://cdn.7tv.app"];
+  try { if (env.SEVENTV_CDN) list.push(new URL(env.SEVENTV_CDN).origin); } catch { /* ignore a bad value */ }
+  return list;
+}
+
+function cdnBase(env, raw, id) {
+  let u = String(raw || "").trim() || `//cdn.7tv.app/emote/${id}`;
+  if (u.startsWith("//")) u = `https:${u}`;
+  let url;
+  try { url = new URL(u); } catch { return null; }
+  if (!cdnOrigins(env).includes(url.origin) || url.username || url.password || url.search || url.hash) return null;
+  if (!/^\/[A-Za-z0-9_-]{1,16}\/[A-Za-z0-9_-]{1,40}$/.test(url.pathname)) return null;
+  return `${url.origin}${url.pathname}`;
+}
+
+const FILE_NAME = /^[0-9A-Za-z_]{1,16}\.(png|gif|webp|avif)$/i;
 
 async function sevenTvLookup(env, link) {
   const id = sevenTvId(link);
@@ -731,12 +854,35 @@ async function sevenTvLookup(env, link) {
   }
   const host = e.host || {};
   const fmt = e.animated ? "GIF" : "PNG";
-  const files = (host.files || []).filter((f) => String(f.format || "").toUpperCase() === fmt
-    || String(f.name || "").toLowerCase().endsWith(`.${fmt.toLowerCase()}`));
+  const files = (Array.isArray(host.files) ? host.files : []).filter((f) => f && FILE_NAME.test(String(f.name || ""))
+    && (String(f.format || "").toUpperCase() === fmt || String(f.name || "").toLowerCase().endsWith(`.${fmt.toLowerCase()}`)));
   files.sort((a, b) => (b.width * b.height) - (a.width * a.height));
   if (!files.length) fail(415, "7TV has no GIF or PNG file for this emote.");
-  const base = (host.url || `//cdn.7tv.app/emote/${id}`).replace(/^\/\//, "https://");
+  const base = cdnBase(env, host.url, id);
+  if (!base) fail(502, "7TV sent an emote address we don't trust, so it wasn't downloaded.");
   return { id, name: cleanEmojiName(e.name, "emote"), animated: !!e.animated, files, base };
+}
+
+// Reads a response body, stopping (and refusing) once it is over `max` bytes.
+async function readCapped(res, max) {
+  if (!res.body) return new Uint8Array(await res.arrayBuffer());
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      fail(413, "This emote's file is too big to process here. Use the Emotes Downloader app.");
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
 }
 
 async function sevenTvFile(info, file) {
@@ -744,11 +890,13 @@ async function sevenTvFile(info, file) {
   for (let i = 0; i < 2; i++) {             // a file cut off in the middle is downloaded once more
     const f = await sevenTvGet(url);
     if (!f.ok) fail(502, "Couldn't download the emote from 7TV.");
+    const want = Number(f.headers.get("content-length"));
+    if (want > MAX_7TV_FILE) { await f.body?.cancel().catch(() => {}); fail(413, "This emote's file is too big to process here. Use the Emotes Downloader app."); }
     try {
-      const buf = new Uint8Array(await f.arrayBuffer());
-      const want = Number(f.headers.get("content-length"));
+      const buf = await readCapped(f, MAX_7TV_FILE);
       if (!(want > 0 && buf.length < want)) return buf;
-    } catch {
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
       // the connection dropped while reading: try again
     }
   }
@@ -914,7 +1062,7 @@ async function addSevenTvSticker(req, env, s, guildId, body, audit) {
 
 async function apiAdd7tv(req, env, s, guildId, audit) {
   await authorize(env, guildId, s.user_id, CAN_UPLOAD);
-  const body = await req.json().catch(() => fail(400, "Bad request."));
+  const body = await readJson(req);
   if (body.as === "sticker") return addSevenTvSticker(req, env, s, guildId, body, audit);
   if (body.dry === true) {                 // preview: how it would be cut, nothing is added
     await checkUploadLimit(env, s.user_id);
@@ -955,9 +1103,14 @@ async function verifyInteraction(req, env, body) {
 }
 
 async function interactions(req, env, ctx) {
-  const body = await req.text();
+  const body = new TextDecoder().decode(await readBody(req, MAX_INTERACTION));
+  // Discord signs the time it sent the request: an old copy of a real request (a replay) is refused.
+  const sent = Number(req.headers.get("x-signature-timestamp"));
+  if (!Number.isFinite(sent) || Math.abs(Date.now() / 1000 - sent) > 300) return new Response("Bad signature", { status: 401 });
   if (!(await verifyInteraction(req, env, body))) return new Response("Bad signature", { status: 401 });
-  const it = JSON.parse(body);
+  let it;
+  try { it = JSON.parse(body); } catch { return new Response("Bad request", { status: 400 }); }
+  if (!it || typeof it !== "object") return new Response("Bad request", { status: 400 });
   if (it.type === 1) return json({ type: 1 });                       // PING
   // Every answer is ephemeral: only the person who used the command sees it.
   const reply = (content, extra = {}) => json({ type: 4, data: { content, flags: 64, allowed_mentions: { parse: [] }, ...extra } });
@@ -965,7 +1118,12 @@ async function interactions(req, env, ctx) {
   if (it.type !== 2 || (cmd !== "emote" && cmd !== "sticker")) return reply("Unknown command.");
   const sub = (it.data.options || [])[0] || {};
   const origin = new URL(req.url).origin;
-  if (!it.guild_id || !it.member) return reply("Use this command in a server.");
+  if (!it.guild_id || !it.member || !SNOWFLAKE.test(String(it.guild_id)) || !it.member.user) return reply("Use this command in a server.");
+  try {
+    await throttle(env, "RL_WRITE", `i:${it.member.user.id}`);
+  } catch {
+    return reply("You're using the bot too fast. Please wait a minute and try again.");
+  }
   const perms = BigInt(it.member.permissions || "0");     // signed by Discord: the member's permissions in this channel
   const isAdmin = !!(perms & ADMIN);
 
@@ -1067,13 +1225,15 @@ async function apiSevenTvSearch(req, env) {
     const j = await r.json().catch(() => ({}));
     if (j.errors && j.errors.length && !(j.data && j.data.emotes)) fail(502, "7TV couldn't search right now. Try again in a moment.");
     const em = (j.data && j.data.emotes) || {};
-    const items = (em.items || []).map((e) => {
-      const files = ((e.host && e.host.files) || []).filter((f) => f.width);
+    const items = (Array.isArray(em.items) ? em.items : []).map((e) => {
+      const files = (Array.isArray(e.host && e.host.files) ? e.host.files : []).filter((f) => f && f.width);
       const big = files.reduce((m, f) => (!m || f.width * f.height > m.width * m.height ? f : m), null) || { width: 1, height: 1 };
-      const base = ((e.host && e.host.url) || `//cdn.7tv.app/emote/${e.id}`).replace(/^\/\//, "https://");
-      return { id: e.id, name: e.name, animated: !!e.animated, owner: (e.owner && e.owner.display_name) || "",
-        width: big.width, height: big.height, pieces: pieceGrid(big.width, big.height).count, preview: `${base}/2x.webp` };
-    });
+      const base = cdnBase(env, e.host && e.host.url, e.id);
+      if (!base || !/^[0-9A-Za-z]{24,26}$/.test(String(e.id))) return null;       // not 7TV's own CDN: left out
+      return { id: String(e.id), name: String(e.name || "").slice(0, 100), animated: !!e.animated,
+        owner: String((e.owner && e.owner.display_name) || "").slice(0, 100),
+        width: Number(big.width) || 1, height: Number(big.height) || 1, pieces: pieceGrid(big.width, big.height).count, preview: `${base}/2x.webp` };
+    }).filter(Boolean);
     return { total: Number(em.count) || items.length, items };
   });
   // 7TV can only filter for animated emotes; "still only" is filtered here.
@@ -1118,7 +1278,7 @@ async function apiGetSettings(env, s, gid) {
 
 async function apiPutSettings(req, env, s, gid) {
   const { guild } = await authorize(env, gid, s.user_id, CAN_SETTINGS);
-  const body = await req.json().catch(() => fail(400, "Bad request."));
+  const body = await readJson(req);
   const clean = cleanSettings(body || {}, await guildChannels(env, gid), guild.roles || [], gid);
   if (clean.error) fail(400, clean.error);
   const before = await getSettings(env, gid);
@@ -1148,7 +1308,7 @@ async function apiExport(req, env) {
 // The dashboard's "Download all (.zip)": the same signed link as /emote zip and /sticker zip.
 async function apiExportLink(req, env, s, gid) {
   await authorize(env, gid, s.user_id, CAN_MANAGE);
-  const body = await req.json().catch(() => ({}));
+  const body = await readJson(req, 1024).catch(() => ({}));
   const type = body.type === "stickers" ? "stickers" : "emotes";
   const link = await signExport(env, { type, guild: gid, uid: s.user_id });
   return json({ url: `/export?${exportQuery(link)}`, minutes: EXPORT_MINUTES });
@@ -1166,11 +1326,17 @@ async function apiExportFile(req, env) {
   if (v.error) fail(403, v.error, { code: "bad_link" });
   const target = proxyTarget(v.link.type, url.searchParams.get("f"));
   if (!target) fail(400, "Bad file.");
-  const r = await fetch(target, { cf: { cacheTtl: 3600 } }).catch(() => null);
+  const r = await fetch(target, { cf: { cacheTtl: 3600 }, redirect: "manual" }).catch(() => null);
   if (!r || !r.ok) fail(r && r.status === 404 ? 404 : 502, "Discord didn't send this file.");
+  // The type comes from the file's own extension, never from the other server, and the answer is sandboxed:
+  // whatever the CDN sends can't run as a page on our address.
+  const ext = (/\.(png|gif|json)$/.exec(target) || [])[1];
+  const type = { png: "image/png", gif: "image/gif", json: "application/json" }[ext] || "application/octet-stream";
+  const got = (r.headers.get("content-type") || "").toLowerCase();
+  if (ext !== "json" && !got.startsWith("image/")) fail(502, "Discord didn't send a picture for this file.");
   return new Response(r.body, {
-    headers: { "content-type": r.headers.get("content-type") || "application/octet-stream", "cache-control": "private, max-age=300",
-      "x-content-type-options": "nosniff" },
+    headers: { "content-type": type, "cache-control": "private, max-age=300", "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox", "content-disposition": "attachment" },
   });
 }
 
@@ -1181,6 +1347,25 @@ const SECURITY = {
   "x-frame-options": "DENY",
   "referrer-policy": "strict-origin-when-cross-origin",
 };
+
+// Added to every answer (pages, scripts, JSON, errors, redirects), whatever route made it.
+const EVERYWHERE = {
+  "strict-transport-security": "max-age=31536000",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()",
+  "cross-origin-opener-policy": "same-origin",
+};
+
+function secure(res) {
+  const out = new Response(res.body, res);                 // a copy whose headers can be changed (redirects can't)
+  for (const [k, v] of Object.entries(EVERYWHERE)) if (!out.headers.has(k)) out.headers.set(k, v);
+  if (!out.headers.has("content-security-policy") && out.headers.get("content-type") !== "text/html; charset=utf-8") {
+    out.headers.set("content-security-policy", "default-src 'none'; frame-ancestors 'none'");   // data answers never run anything
+  }
+  return out;
+}
 
 // The page links its script and styles with a short fingerprint of their content (/app.js?v=…). After a
 // deploy the URL changes, so browsers load the new files at once instead of a cached old copy for 5 minutes.
@@ -1202,7 +1387,7 @@ function page(env, req, status = 200, error = "") {
       "content-security-policy": "default-src 'self'; img-src 'self' https://cdn.discordapp.com https://media.discordapp.net "
         + "https://avatars.githubusercontent.com https://cdn.7tv.app data: blob:; "
         + "style-src 'self'; script-src 'self'; connect-src 'self' https://cdn.discordapp.com https://media.discordapp.net; "
-        + "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        + "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'",
     },
   });
 }
@@ -1219,6 +1404,7 @@ async function route(req, env, ctx, audit) {
     return new Response(ICON, { headers: { "content-type": "image/png", "cache-control": "max-age=86400", ...SECURITY } });
   }
   if (M === "GET" && p === "/api/stats") {
+    await throttle(env, "RL_ANON", `s:${clientIp(req)}`);
     const { servers } = await serverCount(env);
     return json({ servers }, 200, { "cache-control": "max-age=30" });
   }
@@ -1228,22 +1414,35 @@ async function route(req, env, ctx, audit) {
     return page(env, req);
   }
   if (M === "POST" && p === "/interactions") return interactions(req, env, ctx);
+  if (p === "/login" || p === "/auth/app" || p === "/auth/callback" || p === "/auth/redeem" || p === "/logout") {
+    // Starting a login writes a row to D1 (free plan: 100,000 row writes a day), so these are the tightest limits.
+    await throttle(env, "RL_AUTH", `a:${clientIp(req)}`);
+    if (p === "/login" || p === "/auth/app") await throttle(env, "RL_GLOBAL", "login-start");
+  }
   if (M === "GET" && p === "/login") return loginWeb(req, env);
   if (M === "GET" && p === "/auth/app") return loginApp(req, env);
   if (M === "GET" && p === "/auth/callback") return callback(req, env);
   if (M === "POST" && p === "/auth/redeem") return redeem(req, env);
   if (M === "POST" && p === "/logout") return logout(req, env);
 
-  if (p === "/api/invite" && M === "GET") return Response.redirect(inviteUrl(env), 302);
+  if (p === "/api/invite" && M === "GET") { await throttle(env, "RL_ANON", `i:${clientIp(req)}`); return Response.redirect(inviteUrl(env), 302); }
   if (p === "/api/config" && M === "GET") {
+    await throttle(env, "RL_ANON", `c:${clientIp(req)}`);
     return json({ client_id: env.DISCORD_CLIENT_ID, invite: inviteUrl(env), upload_limit_per_hour: UPLOADS_PER_HOUR });
   }
   if (!p.startsWith("/api/")) return page(env, req, 404, "This page doesn't exist.");
   // Signed /emote zip and /sticker zip links work without logging in to the dashboard.
-  if (M === "GET" && p === "/api/export") return apiExport(req, env);
-  if (M === "GET" && p === "/api/export/file") return apiExportFile(req, env);
+  if (M === "GET" && p === "/api/export") { await throttle(env, "RL_ANON", `e:${clientIp(req)}`); return apiExport(req, env); }
+  if (M === "GET" && p === "/api/export/file") {
+    await throttle(env, "RL_FILE", `f:${new URL(req.url).searchParams.get("uid") || clientIp(req)}`);   // the link is signed, so uid is genuine
+    return apiExportFile(req, env);
+  }
 
+  // Before the login is looked up (a D1 read): a flood of made-up tokens is stopped here, per IP.
+  await throttle(env, "RL_ANON", `x:${clientIp(req)}`);
   const s = await requireSession(req, env);
+  await throttle(env, "RL_API", s.user_id);
+  if (M !== "GET" || p === "/api/7tv/search") await throttle(env, "RL_WRITE", s.user_id);
   if (p === "/api/7tv/search" && M === "GET") return apiSevenTvSearch(req, env);
   if (p === "/api/me" && M === "GET") {
     return json({ id: s.user_id, name: s.user_name, avatar: s.user_avatar, uploads_last_hour: await recentUploads(env, s.user_id) });
@@ -1286,7 +1485,7 @@ async function route(req, env, ctx, audit) {
     }
     let r;
     if (M === "PATCH") {
-      const body = await req.json().catch(() => fail(400, "Bad request."));
+      const body = await readJson(req, 1024);
       const name = String(body.name || "");
       if (what === "emojis" && !EMOJI_NAME.test(name)) fail(400, "Emoji names can only use letters, numbers and _, 2–32 characters.");
       if (what === "stickers" && (name.length < 2 || name.length > 30)) fail(400, "Sticker names must be 2–30 characters.");
@@ -1322,11 +1521,14 @@ export default {
   async fetch(req, env, ctx) {
     const audit = new AuditQueue(env, discord);       // the bot's own emote/sticker changes, posted after the answer
     try {
-      return await route(req, env, ctx, audit);
+      return secure(await route(req, env, ctx, audit));
     } catch (e) {
-      if (e instanceof HttpError) return json({ error: e.message, ...e.extra }, e.status);
+      if (e instanceof HttpError) {
+        return secure(json({ error: e.message, ...e.extra }, e.status,
+          e.extra && e.extra.retry_after && e.status === 429 ? { "retry-after": String(Math.ceil(e.extra.retry_after)) } : {}));
+      }
       console.error(e && e.stack || e);
-      return json({ error: "Something went wrong on our side. Please try again." }, 500);
+      return secure(json({ error: "Something went wrong on our side. Please try again." }, 500));
     } finally {
       ctx.waitUntil(audit.flush());
     }
