@@ -594,6 +594,30 @@ section("CORS / CSRF / security headers  (testing-cors-misconfiguration)");
   check("cookie GET marked cross-site by the browser is refused", r.status === 403);
   r = await call(`/api/guilds/${GA}/emojis`, { method: "POST", cookie: tok.adminA, json: emojiBody("same_origin"), headers: { origin: ORIGIN, "sec-fetch-site": "same-origin" } });
   check("same-origin dashboard POST works", r.status === 200, r.text);
+  // Regression: the Sec-Fetch-Site block only applies to cookie-authenticated /api calls. A person who clicks a
+  // link to the site from Discord / Google (cross-site top-level navigation) with a session cookie must still get
+  // every page, and the OAuth hops (/login, /auth/app, /auth/callback) must still work with a cookie present.
+  const nav = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-user": "?1" };
+  const badNav = [];
+  for (const p of ["/", "/dashboard", `/dashboard/${GA}`, "/changelog", "/privacy", "/terms", "/export?type=emotes&guild=1&uid=1&exp=1&sig=x"]) {
+    const rr = await call(p, { cookie: tok.adminA, headers: nav });
+    if (rr.status !== 200) badNav.push(`${p} → ${rr.status}`);
+  }
+  check("cross-site link clicks (Sec-Fetch-Site: cross-site, mode navigate) with a session cookie still load / and /dashboard and every page", badNav.length === 0, badNav.join("; "));
+  let hop = await call("/login", { cookie: tok.adminA, headers: nav });
+  const hopState = new URL(hop.headers.get("location") || "http://none").searchParams.get("state");
+  check("/login with a cookie, arriving cross-site, still redirects to Discord", hop.status === 302 && !!hopState);
+  hop = await call(`/auth/callback?code=code-adminA&state=${hopState}`, { headers: { ...nav, cookie: `ed_session=${tok.adminA}; ed_state=${hopState}` } });
+  check("Discord's redirect back to /auth/callback (cross-site navigation, old session cookie present) still logs in", hop.status === 302 && hop.headers.get("location") === `${ORIGIN}/dashboard` && /ed_session=/.test(hop.setCookies.join()), `${hop.status} ${hop.text?.slice(0, 100)}`);
+  const v2 = b64u(crypto.randomBytes(32)), ch2 = b64u(crypto.createHash("sha256").update(v2).digest());
+  hop = await call(`/auth/app?state=${b64u(crypto.randomBytes(16))}&challenge=${ch2}`, { cookie: tok.adminA, headers: nav });
+  const appSt = new URL(hop.headers.get("location") || "http://none").searchParams.get("state");
+  check("/auth/app with a cookie present still starts the desktop login", hop.status === 302 && !!appSt);
+  hop = await call(`/auth/callback?code=code-adminA&state=${appSt}`, { cookie: tok.adminA, headers: nav });
+  check("…and the callback still hands off to http://127.0.0.1:53682/callback", hop.status === 302 && hop.headers.get("location").startsWith("http://127.0.0.1:53682/callback?"), hop.headers.get("location"));
+  hop = await call("/api/me", { cookie: tok.adminA, headers: { "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors" } });
+  check("same-origin fetch from the dashboard page still works", hop.status === 200);
+
   r = await call("/api/me", { token: tok.adminA, headers: { origin: "https://evil.example" } });
   check("a Bearer token (desktop app) isn't blocked by Origin and gets no CORS headers", r.status === 200 && !r.headers.get("access-control-allow-origin"));
 
@@ -686,6 +710,22 @@ section("Browser: stored / reflected XSS, dashboard renders, ZIP names  (Playwri
       const names = Object.keys(zip.files);
       check("ZIP entry names have no slashes, .. or Windows device names", names.length > 0 && names.every((n) => !/[\\/]|^\.\.|\.\.$/.test(n) && !/^(con|prn|aux|nul)(\.|$)/i.test(n)), names.join(", "));
     }
+    // The "Download all (.zip)" button opens a new tab with window.open under COOP: same-origin; it must still work.
+    await page.goto(`${ORIGIN}/dashboard/${GA}`, { waitUntil: "networkidle" });
+    const downloads = [];
+    ctx.on("page", (np) => np.on("download", (d) => downloads.push(d)));
+    const btn = page.getByText("Download all (.zip)").first();
+    if (!(await btn.count())) check("ZIP button found on the server page", false);
+    else {
+      const popupP = page.waitForEvent("popup", { timeout: 10000 }).catch(() => null);
+      await btn.click();
+      const popup = await popupP;
+      let got = null;
+      for (let i = 0; i < 40 && !downloads.length; i++) await page.waitForTimeout(500);
+      got = downloads[0];
+      check("COOP same-origin doesn't break window.open for the ZIP tab: the popup opens and the ZIP downloads", !!popup && !!got, `popup=${!!popup} downloads=${downloads.length}`);
+      if (popup) await popup.close().catch(() => {});
+    }
     await browser.close();
   }
 }
@@ -717,6 +757,12 @@ section("Cloudflare Free plan: subrequests per route, KV / D1 writes, caching");
   const ss = world.calls.length;
   for (let i = 0; i < 15; i++) await call("/api/7tv/search?q=same", bearer("adminA"));
   check("7TV search: 15 identical searches cause at most 1 call to 7TV", world.calls.slice(ss).filter((c) => c.host === "7tv.io").length <= 1);
+  const qs = [];
+  for (let i = 0; i < 300; i++) qs.push((await call(`/api/7tv/search?q=word${i}`, bearer("adminA"))).status);
+  check("300 different 7TV searches work (the in-memory cache is capped by entries and bytes, oldest dropped first)", qs.every((x) => x === 200), qs.filter((x) => x !== 200).length);
+  const la = await call("/api/guilds", bearer("adminA")), lb = await call("/api/guilds", bearer("adminB"));
+  const la2 = await call("/api/guilds", bearer("adminA")), lb2 = await call("/api/guilds", bearer("adminB"));
+  check("cached server lists are per user: adminA and adminB each keep getting their own", JSON.stringify(la.data) === JSON.stringify(la2.data) && JSON.stringify(lb.data) === JSON.stringify(lb2.data) && JSON.stringify(la.data) !== JSON.stringify(lb.data));
   const b = await mf.getBindings();
   check("no KV / R2 / Durable Object binding exists, so there are zero KV writes by design", !Object.values(b).some((v) => v && typeof v.getWithMetadata === "function"));
 }

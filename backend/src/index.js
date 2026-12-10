@@ -299,8 +299,18 @@ function discordError(r) {
 // what keeps /api/stats, the server lists and the 7TV search from calling Discord / 7TV on every request.
 // Never used for anything that decides who may do what (permissions are always read live).
 const MEM = new Map();
-const MEM_MAX = 200;
+const MEM_MAX = 200;                       // entries
+const MEM_MAX_BYTES = 8 * 1024 * 1024;     // all entries together (the Worker has 128 MB in total)
+const MEM_MAX_ENTRY = 512 * 1024;          // one entry bigger than this is not kept at all
+let memBytes = 0;
 
+function memDrop(key) {
+  const old = MEM.get(key);
+  if (old) { memBytes -= old.size; MEM.delete(key); }
+}
+
+// Keys name what they hold (guild-<id>, user-guilds-<userId>, export-<type>-<guild>, 7tv-…), so one person's
+// list is never served to another. Search words are part of the key, cut at 300 characters.
 async function cached(key, ttl, fn) {
   const t = now();
   const m = MEM.get(key);
@@ -317,14 +327,18 @@ async function cached(key, ttl, fn) {
       await caches.default.put(req, new Response(JSON.stringify(value), { headers: { "cache-control": `max-age=${ttl}` } }));
     } catch { /* no edge cache here */ }
   }
-  MEM.delete(key);
-  MEM.set(key, { exp: t + ttl * 1000, value });
-  while (MEM.size > MEM_MAX) MEM.delete(MEM.keys().next().value);       // oldest first
+  memDrop(key);
+  const size = JSON.stringify(value).length * 2;          // about 2 bytes per character in memory
+  if (size <= MEM_MAX_ENTRY) {
+    MEM.set(key, { exp: t + ttl * 1000, value, size });
+    memBytes += size;
+    while (MEM.size > MEM_MAX || memBytes > MEM_MAX_BYTES) memDrop(MEM.keys().next().value);   // oldest first
+  }
   return value;
 }
 
 async function forgetCache(key) {
-  MEM.delete(key);
+  memDrop(key);
   try { await caches.default.delete(new Request(`https://cache.emotes-downloader.internal/${key}`)); } catch { /* none */ }
 }
 
