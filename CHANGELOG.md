@@ -4,6 +4,7 @@ What changed in each version of Emotes Downloader.
 
 ## v2.0.0 — 2026-12-24
 - **Smooth on every PC.** The window is now drawn by Windows' own web engine (WebView2, built into Windows 10 and 11), on your graphics card. Pages switch instantly, with no black boxes, empty panels or stutter, and the app uses next to no processor time while it waits. Animated emotes play by themselves, all pieces in step. If WebView2 can't start, the app opens its classic window instead
+- **Your shortcuts get the new icon** after updating
 - **A whole new look.** The app has a new dark design with frosted panels, rounded pill buttons, a new icon and smooth, quick animations
   - **Panels:** pick **Liquid Glass**, **Frosted** or **Solid** in **Settings → Appearance**. Liquid Glass bends the light at the edges like real glass. Windows' own "Transparency effects" and "Animation effects" settings are followed
   - **Themes:** Dark and OLED (pure black). The default accent is now steel blue, and you can still pick any colour
