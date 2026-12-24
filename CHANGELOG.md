@@ -1,6 +1,34 @@
 # Changelog
 
-Every release gets an entry here. The release build fails without one, and the text becomes the GitHub release notes and the app's "What's new" window.
+What changed in each version of Emotes Downloader.
+
+## v2.0.0 — 2026-12-24
+- **Smooth on every PC.** The window is now drawn by Windows' own web engine (WebView2, built into Windows 10 and 11), on your graphics card. Pages switch instantly, with no black boxes, empty panels or stutter, and the app uses next to no processor time while it waits. Animated emotes play by themselves, all pieces in step. If WebView2 can't start, the app opens its classic window instead
+- **A whole new look.** The app has a new dark design with frosted panels, rounded pill buttons, a new icon and smooth, quick animations
+  - **Panels:** pick **Liquid Glass**, **Frosted** or **Solid** in **Settings → Appearance**. Liquid Glass bends the light at the edges like real glass. Windows' own "Transparency effects" and "Animation effects" settings are followed
+  - **Themes:** Dark and OLED (pure black). The default accent is now steel blue, and you can still pick any colour
+  - A collapsible sidebar takes you to **Home, Browse 7TV, Downloads, Converter, Send to Discord, Discord Dashboard** and **Settings**. Ctrl+1 to Ctrl+8 jump between them
+  - Your Discord name and picture show at the bottom of the sidebar once you sign in
+- **New: Discord Dashboard inside the app.** Manage your servers without opening a browser
+  - **Overview:** emoji and sticker slots, bot status and recent activity
+  - **Add Emotes:** paste 7TV links or drop your own files, check them first, then add them all at once
+  - **Server Library:** every emoji and sticker, with rename, delete and download as a .zip
+  - **History:** who added, renamed or deleted what, from the app, the website, the bot or Discord itself
+  - **Server Settings:** allowed channels and roles, per command, and the change log channel
+  - **Bot Commands:** what each command does, with a preview of how it looks in Discord
+- **Drop-down lists** have a new thin arrow that turns, open with a small bounce, and show role names in their Discord colour
+- **New: Downloads page.** Every download in one list with progress, open the file, try again or see why it failed
+- **Settings** has a search box and is grouped into categories
+- **Fixed: the portable app could start twice.** Opening it again while it was already running (or in the tray) started a second copy. Now the running copy comes to the front instead
+- **Website:** new look to match the app, a sign-in page, a dashboard with the same views as the app, per-command permissions, separate switches for logging adds, renames and deletions, and a layout that works on phones
+- **New: arrange the app your way.** Press **Edit layout** in **Settings → Appearance** to move panels up, down or side by side, resize them from any side, reset one panel, and drag or hide pages in the sidebar. While you drag, a marked place shows where the panel will drop and how big it will be. **Undo**, **Redo** and **Reset** are there if you change your mind
+- **New: Favorites page.** While editing, press the star on any panel to keep it on **Favorites**, above Home
+- **New: download from your server.** In **Discord Dashboard → Server Library**, press the arrow on an emoji or sticker to save it, or tick several and press **Download selected**
+- **New: Browse 7TV in Add Emotes.** Search 7TV and add emotes to the upload queue without leaving the page
+- **Send to Discord:** pick a server by its icon
+- **Home:** a clearer chat preview, with the names above the emotes, and a note when all four Fit modes look the same
+- **Bot Permissions** shows roles in their Discord colours
+- **Downloads are now the Setup and Portable .exe only.** The Python version is no longer offered and doesn't update anymore: install one of the two instead
 
 ## v1.15.0 — 2026-12-03
 - **New: Appearance settings.** Open **Settings → Appearance** to change how the app looks. Everything changes right away, with no restart
