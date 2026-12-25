@@ -10,7 +10,7 @@ A Windows app that turns **7TV emotes** into **Discord emoji and stickers**: res
 
 </div>
 
-![Home: a wide emote cut into 3 pieces, with a Discord chat preview](docs/home.png)
+![Home: a wide emote cut into pieces, with a Discord chat preview](docs/home.png)
 
 ## What it does
 
@@ -18,6 +18,8 @@ A Windows app that turns **7TV emotes** into **Discord emoji and stickers**: res
 |---|---|
 | **Browse 7TV** | Search 7TV or look through Top, Trending today and New. Tick emotes to save them, already sized for Discord. |
 | **Cut wide emotes** | A wide emote becomes square pieces like `:peepoParty1::peepoParty2::peepoParty3:`. Type them together to show the whole emote. |
+| **7TV Channels** | Manage the emotes of your 7TV channel and of channels you edit, and publish your own. |
+| **Merge** | Layer two emotes into one new one. |
 | **Emoji or sticker** | Emoji are 128×128 and up to 256 KB. Stickers are 320×320 and up to 512 KB. |
 | **Converter** | Make emoji, stickers or any size from your own pictures, GIFs and videos, on your own PC. |
 | **Send to Discord** | Log in with Discord and the bot adds them to your server. |
@@ -45,20 +47,43 @@ The app updates itself and shows what's new after each update.
 
 ## Screenshots
 
+Made with demo data.
+
+### Cut wide emotes into pieces
+![Cut wide emotes into pieces](docs/pieces.gif)
+
 ### Browse 7TV
-![Browse 7TV](docs/browse.png)
+![Browse 7TV](docs/browse.gif)
+
+### 7TV Channels
+![7TV Channels](docs/channels.png)
+
+### Merge
+![Merge](docs/merge.gif)
 
 ### Converter
-![Converter with a before and after preview](docs/converter.png)
+![Converter](docs/converter.gif)
+
+### Downloads
+![Downloads](docs/downloads.png)
 
 ### Send to Discord
-![The upload queue](docs/discord.png)
+![Send to Discord](docs/discord.png)
 
 ### Discord Dashboard
-![Dashboard: slots, bot status and recent activity](docs/dashboard.png)
+![Discord Dashboard](docs/dashboard.png)
+
+### Liquid Glass
+![Liquid Glass](docs/glass.gif)
 
 ### Make it yours
-![Appearance settings: layout, sidebar order and themes](docs/settings.png)
+![Make it yours](docs/settings.png)
+
+### API & limits
+![API & limits](docs/api.png)
+
+### Tray panel
+<img src="docs/tray.png" alt="Tray panel" width="320">
 
 ## Website and bot commands
 
