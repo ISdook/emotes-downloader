@@ -2,6 +2,22 @@
 
 What changed in each version of Emotes Downloader.
 
+## v2.1.0 — 2026-12-25
+- **New: 7TV Channels.** Sign in on 7TV's own page inside the app, then manage the emotes of your channel and of channels where you are a 7TV editor: add, remove and rename, on several channels at once. Search streamers to see their emotes, and publish your own emotes to 7TV
+- **New: Merge.** Layer two emotes into one new one (for example put an emote behind a frame). Move, resize, turn and fade each layer, edit and cut it, undo and redo, then save it or send it to Discord
+- **New Liquid Glass look**, with a new font and smoother movement. Pick **Dark**, **OLED** or **Liquid Glass** in **Settings → Appearance**
+- **Faster start**, with no dark flash before your theme shows up, and a smaller download
+- **The app has its own title bar** now
+- **Your work stays.** Merge and the Converter are still there after you close the app, or if it crashes
+- **Browse 7TV** searches as you type and loads faster
+- **Saving:** emotes go to one **Emotes** folder and stickers to one **Stickers** folder. Merge and the Converter ask where to save
+- **New: Settings → API & limits.** Press **Check now** to see if 7TV or Discord is busy
+- **Discord Dashboard:** History shows each emote's picture, and slot numbers stay right after a server boost ends
+- **Right-click a page in the sidebar** to hide it
+- **Grey buttons tell you why:** hold the mouse over one
+- **Fixed:** some emotes were cut into 2 pieces for no reason
+- **Fixed:** Send to Discord could show an empty server page
+
 ## v2.0.0 — 2026-12-24
 - **Smooth on every PC.** The window is now drawn by Windows' own web engine (WebView2, built into Windows 10 and 11), on your graphics card. Pages switch instantly, with no black boxes, empty panels or stutter, and the app uses next to no processor time while it waits. Animated emotes play by themselves, all pieces in step. If WebView2 can't start, the app opens its classic window instead
 - **Your shortcuts get the new icon** after updating
